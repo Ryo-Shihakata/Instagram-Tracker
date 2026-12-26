@@ -19,7 +19,7 @@ export function renderReportHtml(): string {
   return `<!doctype html>
 <html lang="ja">
 <head>
-${headMeta('レポート — SCTracker')}
+${headMeta('レポート — Instagram-Tracker')}
 <style>
 ${KUMO_TOKENS}
 ${KUMO_BASE}
@@ -29,7 +29,7 @@ ${CSS}
 <body>
 <div class="report-shell">
   <header class="toolbar no-print">
-    <div class="brand">${logoImg(24)}<span class="brand-name">SCTracker</span><span class="crumb">レポート</span></div>
+    <div class="brand">${logoImg(24)}<span class="brand-name">Instagram-Tracker</span><span class="crumb">レポート</span></div>
     <div class="toolbar-controls">
       <div class="seg" id="kind-tabs">
         <button data-kind="daily" class="active">日報</button>
@@ -55,7 +55,7 @@ ${CSS}
         </div>
       </div>
       <div class="rh-brand">
-        <span class="rh-logo">${logoImg(18)}SCTracker</span>
+        <span class="rh-logo">${logoImg(18)}Instagram-Tracker</span>
         <span id="rp-created" class="rp-created"></span>
       </div>
     </header>
@@ -509,7 +509,7 @@ const JS = `
     el('rp-account').textContent = '@' + (report.handle || '—');
     el('rp-period').textContent = '対象期間: ' + pl;
     el('rp-created').textContent = report.created_at ? '作成: ' + fmtJst(report.created_at) : '';
-    document.title = kindLabel + ' ' + (report.period_start || '') + ' @' + (report.handle || '') + ' — SCTracker';
+    document.title = kindLabel + ' ' + (report.period_start || '') + ' @' + (report.handle || '') + ' — Instagram-Tracker';
     // PDF保存時のファイル名(=印刷中の document.title)。記号を避けた名前にする
     state.pdfName = kindLabel + '_' + (report.period_start || '') + '_' + (report.handle || '');
 
@@ -729,7 +729,8 @@ const JS = `
       var pid = p.post_id;
       var src = pid ? '/img/' + pid : THUMB_PLACEHOLDER;
       var cap = escapeHtml(trunc(p.caption_head || '(キャプションなし)', 44));
-      var capHtml = p.url ? '<a href="' + encodeURI(p.url) + '" target="_blank" rel="noreferrer">' + cap + '</a>' : cap;
+      var href = typeof p.url === 'string' && p.url.toLowerCase().indexOf('https://') === 0 ? p.url : '';
+      var capHtml = href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noreferrer">' + cap + '</a>' : cap;
       return '<tr>' +
         '<td><span class="post-cell"><img class="rp-thumb" loading="lazy" alt="" src="' + src + '" /><span class="post-cap">' + capHtml + '</span></span></td>' +
         '<td class="c-mid"><span class="type-badge">' + escapeHtml(typeLabel(p.media_type)) + '</span></td>' +
@@ -812,7 +813,7 @@ const JS = `
     if (kind === 'daily' || (byTheme.length === 0 && byHashtag.length === 0 && byCapLen.length === 0)) { sec.hidden = true; return; }
     sec.hidden = false;
     el('content-theme-table').innerHTML = contentTableHtml(byTheme, 'theme');
-    el('content-hashtag-table').innerHTML = contentTableHtml(byHashtag, 'hashtag', function (h) { return escapeHtml('#' + h); });
+    el('content-hashtag-table').innerHTML = contentTableHtml(byHashtag, 'hashtag', function (h) { var t = String(h == null ? '' : h); return escapeHtml(t.charAt(0) === '#' ? t : '#' + t); });
     el('content-caplen-table').innerHTML = contentTableHtml(byCapLen, 'bucket', function (b) { return escapeHtml(CAPLEN_LABEL[b] || b); });
   }
 
@@ -1016,18 +1017,18 @@ const JS = `
         }
       },
       others: [
-        { handle: 'fj_broadcast', display_name: '放送部', followers: 342, delta: 4 },
-        { handle: 'fj_baseball', display_name: '野球部', followers: 1280, delta: 12 },
-        { handle: 'fj_soccer', display_name: 'サッカー部', followers: 954, delta: -2 },
-        { handle: 'fj_brassband', display_name: '吹奏楽部', followers: 810, delta: 7 },
-        { handle: 'fj_art', display_name: '美術部', followers: 233, delta: 0 },
-        { handle: 'fj_dance', display_name: 'ダンス部', followers: 1522, delta: 18 },
-        { handle: 'fj_kendo', display_name: '剣道部', followers: 401, delta: 1 },
-        { handle: 'fj_library', display_name: '図書委員会', followers: 156, delta: -1 },
-        { handle: 'fj_volleyball', display_name: 'バレーボール部', followers: 688, delta: 3 },
-        { handle: 'fj_track', display_name: '陸上部', followers: 745, delta: 5 },
-        { handle: 'fj_photo', display_name: '写真部', followers: 289, delta: 2 },
-        { handle: 'fj_official', display_name: '学校公式', followers: 2104, delta: 9 }
+        { handle: 'example_broadcast', display_name: '放送部', followers: 342, delta: 4 },
+        { handle: 'example_baseball', display_name: '野球部', followers: 1280, delta: 12 },
+        { handle: 'example_soccer', display_name: 'サッカー部', followers: 954, delta: -2 },
+        { handle: 'example_brassband', display_name: '吹奏楽部', followers: 810, delta: 7 },
+        { handle: 'example_art', display_name: '美術部', followers: 233, delta: 0 },
+        { handle: 'example_dance', display_name: 'ダンス部', followers: 1522, delta: 18 },
+        { handle: 'example_kendo', display_name: '剣道部', followers: 401, delta: 1 },
+        { handle: 'example_library', display_name: '図書委員会', followers: 156, delta: -1 },
+        { handle: 'example_volleyball', display_name: 'バレーボール部', followers: 688, delta: 3 },
+        { handle: 'example_track', display_name: '陸上部', followers: 745, delta: 5 },
+        { handle: 'example_photo', display_name: '写真部', followers: 289, delta: 2 },
+        { handle: 'example_official', display_name: '学校公式', followers: 2104, delta: 9 }
       ]
     };
     var llm = noLlm ? null : {

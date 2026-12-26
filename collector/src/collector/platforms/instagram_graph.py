@@ -9,7 +9,7 @@ Instagram Login (graph.instagram.com, 2026年新方式) から真の Insights �
   1. `GET /{ig-user-id}?fields=followers_count,media_count`
   2. `GET /{ig-user-id}/media?fields=id,permalink,timestamp,media_type,caption,like_count,comments_count`
   3. 各メディアについて `GET /{media-id}/insights?metric=reach,saved`
-     (動画は `views` も追加し、`PostMetrics.views` に入れる。`plays` は 2025年に `views` へ統合済み)
+     (`views` も取り `PostMetrics.views` に入れる。動画の `plays` は 2025年に `views` へ統合済み)
   4. `GET /{ig-user-id}/insights?metric=reach,views&period=day&metric_type=total_value`
      でアカウントレベルの日次 Insights を取得する
      (`impressions`/`profile_views` は Meta が 2025-04-21 に完全廃止、後継は `views`)
@@ -51,8 +51,11 @@ _MEDIA_FIELDS = (
 )
 # メディア別メトリクスセット (docs/insights-reports-plan.md §2.1、§7-1 で実トークン疎通済み)。
 # follows/profile_visits はフィード投稿のみ (リールに要求すると API がエラーを返す)。
-# 拡張セットが失敗した場合はレガシーセットへフォールバックして収集自体は壊さない。
+# views はフィード投稿(画像・カルーセル)でも取れる (2026-12-08 に本番トークンで確認。
+# 旧 impressions の後継で、同じ人が何度見ても数える。リーチは人数)。
+# 拡張セットが失敗した場合は次のセットへフォールバックして収集自体は壊さない。
 _IMAGE_INSIGHTS_METRIC_SETS = (
+    "reach,saved,views,follows,profile_visits,shares,total_interactions",
     "reach,saved,follows,profile_visits,shares,total_interactions",
     "reach,saved",
 )
@@ -92,6 +95,32 @@ def _shortcode_from_permalink(permalink: str | None) -> str | None:
 
 class IGGraphFetchError(Exception):
     """Graph API 呼び出し/パースの失敗。"""
+
+
+def _graph_error_message(response: httpx.Response) -> str:
+    """Graph API のエラー応答 `{"error": {"message", "code"}}` から短い説明を取り出す。"""
+    try:
+        err = response.json().get("error") or {}
+    except ValueError:
+        return response.reason_phrase or ""
+    message = str(err.get("message") or response.reason_phrase or "")[:200]
+    code = err.get("code")
+    return f"{message} (code {code})" if code is not None else message
+
+
+def _to_utc_iso(timestamp: Any) -> str | None:
+    """Graph API の `2026-12-07T08:28:49+0000` を他経路と同じ `...Z` 形式にする。
+
+    D1 では日時を文字列比較で範囲検索するため、形式が混ざると境界がずれる。
+    読めない値は None (投稿日時なしとして扱う)。
+    """
+    if not timestamp:
+        return None
+    try:
+        parsed = datetime.strptime(str(timestamp), "%Y-%m-%dT%H:%M:%S%z")
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _extract_caption_head(caption: str | None, limit: int = 80) -> str | None:
@@ -148,7 +177,10 @@ def parse_follows_and_unfollows(payload: dict[str, Any]) -> tuple[int | None, in
     0件の日は `total_value.breakdowns[].results` 自体が欠落する (§7-1 実測) ため、
     breakdowns 構造が存在するのに results が無い場合は (0, 0) を返す。
     メトリクス自体が返らなかった場合は (None, None)。
-    dimension 値の命名ゆれ (FOLLOWER/UNFOLLOW 等) に備え、"UNFOLLOW" を含むかで振り分ける。
+    follow_type の値は FOLLOWER / NON_FOLLOWER / UNKNOWN (Meta の IG User Insights)。
+    NON_FOLLOWER = フォローをやめた人。UNKNOWN はどちらとも言えないので数えない。
+    2026-12-23 までは NON_FOLLOWER を gained に足していたため、それ以前の
+    follows_gained は「新規 + 解除」、follows_lost は常に 0 になっている。
     """
     for entry in payload.get("data") or []:
         if entry.get("name") != "follows_and_unfollows":
@@ -166,9 +198,9 @@ def parse_follows_and_unfollows(payload: dict[str, Any]) -> tuple[int | None, in
                     continue
                 dims = result.get("dimension_values") or []
                 label = str(dims[0]).upper() if dims else ""
-                if "UNFOLLOW" in label:
+                if label in ("NON_FOLLOWER", "UNFOLLOWER"):
                     lost += int(value)
-                else:
+                elif label == "FOLLOWER":
                     gained += int(value)
         return (gained, lost)
     return (None, None)
@@ -245,7 +277,7 @@ def _parse_media_node(node: dict[str, Any], insights: dict[str, int]) -> PostMet
     return PostMetrics(
         external_id=external_id,
         url=node.get("permalink"),
-        posted_at=node.get("timestamp"),
+        posted_at=_to_utc_iso(node.get("timestamp")),
         media_type=_MEDIA_TYPE_MAP.get(media_type, media_type.lower() if media_type else None),
         caption_head=_extract_caption_head(caption),
         caption_full=caption or None,
@@ -517,5 +549,11 @@ class InstagramGraphCollector:
         query = dict(params)
         query["access_token"] = self._token
         response = await http.get(f"{GRAPH_API_BASE_URL}/{path}", params=query)
-        response.raise_for_status()
+        if response.is_error:
+            # httpx の HTTPStatusError は URL (= access_token 込み) を本文に含むので使わない。
+            # このメッセージは収集失敗イベントとしてダッシュボードに出る。
+            raise IGGraphFetchError(
+                f"graph api {path.split('/')[-1] or path}: HTTP {response.status_code}: "
+                f"{_graph_error_message(response)}"
+            )
         return response.json()

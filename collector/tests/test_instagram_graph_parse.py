@@ -248,7 +248,8 @@ def test_parse_follows_and_unfollows_with_results():
                             "dimension_keys": ["follow_type"],
                             "results": [
                                 {"dimension_values": ["FOLLOWER"], "value": 5},
-                                {"dimension_values": ["UNFOLLOWER"], "value": 2},
+                                {"dimension_values": ["NON_FOLLOWER"], "value": 2},
+                                {"dimension_values": ["UNKNOWN"], "value": 3},
                             ],
                         }
                     ]
@@ -376,3 +377,31 @@ def test_account_and_media_default_audience_stats_is_empty_list():
     metrics = parse_account_and_media(account_payload, media_payload, {})
 
     assert metrics.audience_stats == []
+
+
+def test_feed_post_views_flow_into_post_fields():
+    """フィード投稿(画像・カルーセル)の views。2026-12-08 の実レスポンスと同じ形。"""
+    account_payload = load_fixture("ig_graph_account.json")
+    media_payload = load_fixture("ig_graph_media.json")
+    insights = parse_media_insights(load_fixture("ig_graph_insights_feed_full.json"))
+    metrics = parse_account_and_media(
+        account_payload, media_payload, {"18000000000000001": insights}
+    )
+    post = metrics.recent_posts[0]
+
+    assert post.media_type == "image"
+    assert post.views == 8708
+    assert post.reach == 3893
+    assert post.follows == 6
+    assert post.profile_visits == 57
+    assert post.shares == 4
+    assert post.total_interactions == 123
+
+
+def test_feed_metric_sets_request_views_first_and_fall_back_without_it():
+    from collector.platforms.instagram_graph import _IMAGE_INSIGHTS_METRIC_SETS
+
+    assert "views" in _IMAGE_INSIGHTS_METRIC_SETS[0].split(",")
+    # views を受け付けない版でも、従来の拡張セットで取れるようにしておく
+    assert "views" not in _IMAGE_INSIGHTS_METRIC_SETS[1].split(",")
+    assert "follows" in _IMAGE_INSIGHTS_METRIC_SETS[1].split(",")

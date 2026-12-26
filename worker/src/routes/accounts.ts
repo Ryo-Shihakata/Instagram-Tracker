@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import type { Env } from '../types';
 import { requireBearer } from '../lib/auth';
-import { listAccounts, createAccount, updateAccount, type AccountPatch } from '../lib/accounts';
+import { bumpDataVersion } from '../lib/cache';
+import { parseId } from './read';
+import { listAccounts, createAccount, updateAccount, normalizeHandle, type AccountPatch } from '../lib/accounts';
 
 const accounts = new Hono<{ Bindings: Env }>();
 
@@ -20,7 +22,7 @@ accounts.post('/', async (c) => {
     !body ||
     typeof body.platform_id !== 'string' ||
     typeof body.handle !== 'string' ||
-    !body.handle.trim()
+    !normalizeHandle(body.handle)
   ) {
     return c.json({ error: 'platform_id and handle are required' }, 400);
   }
@@ -41,6 +43,7 @@ accounts.post('/', async (c) => {
       active: body.active,
       managed: body.managed,
     });
+    await bumpDataVersion(c.env.DB);
     return c.json({ id }, 201);
   } catch (err) {
     // UNIQUE(platform_id, handle) 違反
@@ -49,8 +52,8 @@ accounts.post('/', async (c) => {
 });
 
 accounts.patch('/:id', async (c) => {
-  const id = Number(c.req.param('id'));
-  if (!Number.isInteger(id)) return c.json({ error: 'invalid id' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (id === null) return c.json({ error: 'invalid id' }, 400);
 
   const body = await c.req.json().catch(() => null);
   if (!body) return c.json({ error: 'invalid body' }, 400);
@@ -68,6 +71,7 @@ accounts.patch('/:id', async (c) => {
   if (!before) return c.json({ error: 'account not found' }, 404);
 
   const updated = await updateAccount(c.env.DB, id, patch);
+  await bumpDataVersion(c.env.DB);
   return c.json({ account: updated });
 });
 

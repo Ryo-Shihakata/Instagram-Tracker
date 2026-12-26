@@ -40,8 +40,8 @@ v2 変更点: OS 確定(Ubuntu Server) / 通知は「イベント」として D1
 | D9 | 初期対象 | 下記 5 アカウント(§4.3 シード) | ユーザー指定 |
 
 **初期対象アカウント(Instagram)**:
-`example_account` / `fukuoka_jyoto_official` / `example_account_a` /
-`example_account_b` / `fukuoka_kogyodaigaku`
+`example_account` / `example_account_c` / `example_account_a` /
+`example_account_b` / `example_account_d`
 
 **スコープ外（今回作らない）**: フォロワーの属性分析、複数ユーザー向け認証付き
 サービス化。Discord/LINE の実送信はチャネル IF だけ用意し実装は後続
@@ -89,7 +89,7 @@ D1 消失時は `scripts/resync_d1_from_local.py` で再構築。
 （契約は §4 スキーマと §5.5 API 仕様）。
 
 ```
-sns-follower-tracker/
+instagram-tracker/
 ├── README.md / CLAUDE.md / .gitignore
 ├── docs/implementation-plan.md        # 本書
 ├── collector/                         # 自宅サーバー側 (Python)
@@ -251,10 +251,10 @@ CREATE TABLE IF NOT EXISTS outbox (
 ```sql
 INSERT INTO accounts (platform_id, handle, active) VALUES
  ('instagram','example_account',1),
- ('instagram','fukuoka_jyoto_official',1),
+ ('instagram','example_account_c',1),
  ('instagram','example_account_a',1),
  ('instagram','example_account_b',1),
- ('instagram','fukuoka_kogyodaigaku',1);
+ ('instagram','example_account_d',1);
 ```
 
 ---
@@ -343,8 +343,8 @@ class Collector(ABC):
 | POST | `/accounts` | Bearer `INGEST_SECRET` | アカウント追加 |
 | PATCH | `/accounts/:id` | Bearer `INGEST_SECRET` | active/managed/display_name 変更 |
 | GET | `/api/series?account_id=&from=&to=` | Bearer `READ_API_TOKEN` | フォロワー時系列 JSON（**外部ダッシュボード用**） |
-| GET | `/api/posts?account_id=&limit=` | Bearer `READ_API_TOKEN` | 投稿一覧+最新指標（外部提供） |
-| GET | `/api/posts/:post_id/series` | Bearer `READ_API_TOKEN` | 投稿単位の指標時系列 |
+| GET | `/api/posts?account_id=&limit=` | Bearer `READ_API_TOKEN` | 投稿一覧+最新指標（外部提供）。`latest` は post_snapshots の全指標列。insights 系(reach 等)は値の入った最後の行から取る（`insights_at`）。2026-12-08 に `sparkline` を廃止 |
+| GET | `/api/posts/:post_id/series` | Bearer `READ_API_TOKEN` | 投稿単位の指標時系列 `{post, series}`。投稿から72時間は全行、以降は JST の日ごとに1点 |
 | GET | `/api/events?since=&type=` | Bearer `READ_API_TOKEN` | 異常イベント（**外部ダッシュボード用**） |
 | GET | `/` ほか UI | Cloudflare Access | ダッシュボード HTML |
 

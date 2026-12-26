@@ -7,7 +7,8 @@
  * snapshot)を採用する(計画書 §3)。
  */
 import type { AccountRow } from './accounts';
-import type { SeriesPoint } from './queries';
+import { thinnedStatements, type SeriesPoint } from './queries';
+import { dayEndsStatement, rowsOf } from './dayEnds';
 
 export type Bucket = 'day' | 'week' | 'month';
 
@@ -47,25 +48,16 @@ export function aggregateToBucketEnds(points: SeriesPoint[], bucket: Bucket): Se
 
 // ---- 低レベル SELECT ----
 
-async function fetchSnapshotPoints(
+const POINT = 's.collected_at, s.followers';
+
+/** 期間の日ごとの終値(UTC)。 */
+async function fetchDayEnds(
   db: D1Database,
   accountId: number,
   from: string | null,
   to: string | null
 ): Promise<SeriesPoint[]> {
-  let query = `SELECT collected_at, followers FROM snapshots WHERE account_id = ?`;
-  const binds: unknown[] = [accountId];
-  if (from) {
-    query += ` AND collected_at >= ?`;
-    binds.push(from);
-  }
-  if (to) {
-    query += ` AND collected_at <= ?`;
-    binds.push(to);
-  }
-  query += ` ORDER BY collected_at ASC`;
-  const { results } = await db.prepare(query).bind(...binds).all<SeriesPoint>();
-  return results ?? [];
+  return (await dayEndsStatement(db, 'snapshots', accountId, POINT, 'utc', { from, to }).all<SeriesPoint>()).results ?? [];
 }
 
 /** account_id より前の最新 snapshot(バケット純増の基準点に使う)。 */
@@ -108,79 +100,72 @@ export interface SummaryResult {
   sparkline: number[]; // 期間の日次終値(KPIカードのスパークライン用)
 }
 
-export async function getSummary(
-  db: D1Database,
-  accountId: number,
-  from: string | null,
-  to: string | null
-): Promise<SummaryResult | null> {
-  const account = await fetchAccount(db, accountId);
-  if (!account) return null;
-
-  const points = await fetchSnapshotPoints(db, accountId, from, to);
-  const daily = aggregateToBucketEnds(points, 'day');
-
-  // 現在値: 範囲内の最終点。範囲が空なら全期間の最新。
-  let current: SeriesPoint | null = points.length > 0 ? points[points.length - 1] : null;
-  if (!current) {
-    current = await db
-      .prepare(
-        `SELECT collected_at, followers FROM snapshots WHERE account_id = ? ORDER BY collected_at DESC LIMIT 1`
-      )
-      .bind(accountId)
-      .first<SeriesPoint>();
-  }
-
-  let prevFollowers: number | null = null;
-  let dayDelta: number | null = null;
-  let dayPct: number | null = null;
-  if (current) {
-    const cutoff = new Date(new Date(current.collected_at).getTime() - DAY_MS).toISOString();
-    const prev = await db
+/** 1 アカウント分の問い合わせ。並びは buildSummary と対 */
+function summaryStatements(db: D1Database, accountId: number, from: string | null, to: string | null): D1PreparedStatement[] {
+  // 現在値の時刻: 範囲内の最終点。範囲が空なら全期間の最新。
+  const current = `COALESCE(
+    (SELECT MAX(collected_at) FROM snapshots WHERE account_id = ?1 AND collected_at >= ?2 AND collected_at <= ?3),
+    (SELECT MAX(collected_at) FROM snapshots WHERE account_id = ?1))`;
+  const lo = from ?? '';
+  const hi = to ?? '9999';
+  return [
+    dayEndsStatement(db, 'snapshots', accountId, POINT, 'utc', { from, to }),
+    // 期間の最初の点(純増の始点)
+    db
       .prepare(
         `SELECT collected_at, followers FROM snapshots
-         WHERE account_id = ? AND collected_at <= ? ORDER BY collected_at DESC LIMIT 1`
+         WHERE account_id = ? AND collected_at >= ? AND collected_at <= ? ORDER BY collected_at ASC LIMIT 1`
       )
-      .bind(accountId, cutoff)
-      .first<SeriesPoint>();
-    if (prev) {
-      prevFollowers = prev.followers;
-      dayDelta = current.followers - prev.followers;
-      dayPct = prev.followers !== 0 ? dayDelta / prev.followers : null;
-    }
+      .bind(accountId, lo, hi),
+    db.prepare(`SELECT collected_at, followers FROM snapshots WHERE account_id = ?1 AND collected_at = ${current}`).bind(accountId, lo, hi),
+    // 約24h前
+    db
+      .prepare(
+        `SELECT followers FROM snapshots
+         WHERE account_id = ?1 AND collected_at <= strftime('%Y-%m-%dT%H:%M:%S.000Z', ${current}, '-1 day')
+         ORDER BY collected_at DESC LIMIT 1`
+      )
+      .bind(accountId, lo, hi),
+    // 直近投稿の平均いいね(最新の post_snapshot の likes、最大12投稿)
+    db
+      .prepare(
+        `SELECT (
+           SELECT ps.likes FROM post_snapshots ps
+           WHERE ps.post_id = p.id ORDER BY ps.collected_at DESC LIMIT 1
+         ) AS likes
+         FROM posts p WHERE p.account_id = ?
+         ORDER BY p.posted_at DESC, p.id DESC LIMIT 12`
+      )
+      .bind(accountId),
+  ];
+}
+const SUMMARY_STATEMENTS = 5;
+
+function buildSummary(account: AccountRow, from: string | null, to: string | null, res: D1Result[], at: number): SummaryResult {
+  const daily = rowsOf<SeriesPoint>(res, at);
+  const first = rowsOf<SeriesPoint>(res, at + 1)[0] ?? null;
+  const current = rowsOf<SeriesPoint>(res, at + 2)[0] ?? null;
+  const prev = rowsOf<{ followers: number }>(res, at + 3)[0] ?? null;
+  const likeRows = rowsOf<{ likes: number | null }>(res, at + 4);
+
+  let dayDelta: number | null = null;
+  let dayPct: number | null = null;
+  if (current && prev) {
+    dayDelta = current.followers - prev.followers;
+    dayPct = prev.followers !== 0 ? dayDelta / prev.followers : null;
   }
 
   let periodNet: number | null = null;
   let periodPct: number | null = null;
-  if (points.length >= 2) {
-    const start = points[0].followers;
-    const end = points[points.length - 1].followers;
-    periodNet = end - start;
-    periodPct = start !== 0 ? periodNet / start : null;
-  } else if (points.length === 1) {
-    periodNet = 0;
-    periodPct = 0;
+  const last = daily[daily.length - 1];
+  if (first && last) {
+    periodNet = last.followers - first.followers;
+    const single = first.collected_at === last.collected_at;
+    periodPct = single ? 0 : first.followers !== 0 ? periodNet / first.followers : null;
   }
 
-  // 直近投稿の平均いいね(最新の post_snapshot の likes、最大12投稿)
-  const { results: likeRows } = await db
-    .prepare(
-      `SELECT (
-         SELECT ps.likes FROM post_snapshots ps
-         WHERE ps.post_id = p.id ORDER BY ps.collected_at DESC LIMIT 1
-       ) AS likes
-       FROM posts p WHERE p.account_id = ?
-       ORDER BY p.posted_at DESC, p.id DESC LIMIT 12`
-    )
-    .bind(accountId)
-    .all<{ likes: number | null }>();
-  const likeVals = (likeRows ?? [])
-    .map((r) => r.likes)
-    .filter((v): v is number => typeof v === 'number');
-  const avgLikes =
-    likeVals.length > 0
-      ? Math.round(likeVals.reduce((a, b) => a + b, 0) / likeVals.length)
-      : null;
+  const likeVals = likeRows.map((r) => r.likes).filter((v): v is number => typeof v === 'number');
+  const avgLikes = likeVals.length > 0 ? Math.round(likeVals.reduce((a, b) => a + b, 0) / likeVals.length) : null;
 
   return {
     account_id: account.id,
@@ -191,15 +176,26 @@ export async function getSummary(
     to,
     followers: current ? current.followers : null,
     collected_at: current ? current.collected_at : null,
-    prev_followers: prevFollowers,
+    prev_followers: prev ? prev.followers : null,
     day_delta: dayDelta,
     day_pct: dayPct,
     period_net: periodNet,
     period_pct: periodPct,
     avg_likes_recent: avgLikes,
-    recent_post_count: likeRows?.length ?? 0,
+    recent_post_count: likeRows.length,
     sparkline: daily.map((p) => p.followers),
   };
+}
+
+export async function getSummary(
+  db: D1Database,
+  accountId: number,
+  from: string | null,
+  to: string | null
+): Promise<SummaryResult | null> {
+  const account = await fetchAccount(db, accountId);
+  if (!account) return null;
+  return buildSummary(account, from, to, await db.batch(summaryStatements(db, accountId, from, to)), 0);
 }
 
 // ---- /api/overview(全アカウントの増減サマリー)----
@@ -227,15 +223,14 @@ export async function getOverview(
   from: string | null,
   to: string | null
 ): Promise<OverviewItem[]> {
-  const { results } = await db
-    .prepare(`SELECT id, platform_id FROM accounts WHERE active = 1 ORDER BY id`)
-    .all<{ id: number; platform_id: string }>();
-
-  const out: OverviewItem[] = [];
-  for (const a of results ?? []) {
-    const s = await getSummary(db, a.id, from, to);
-    if (!s) continue;
-    out.push({
+  const { results } = await db.prepare(`SELECT * FROM accounts WHERE active = 1 ORDER BY id`).all<AccountRow>();
+  const accounts = results ?? [];
+  if (accounts.length === 0) return [];
+  // 1 回の batch にまとめる(1 回の処理で D1 に聞ける回数にも上限がある)
+  const res = await db.batch(accounts.flatMap((a) => summaryStatements(db, a.id, from, to)));
+  return accounts.map((a, i) => {
+    const s = buildSummary(a, from, to, res, i * SUMMARY_STATEMENTS);
+    return {
       account_id: s.account_id,
       platform_id: a.platform_id,
       handle: s.handle,
@@ -247,9 +242,8 @@ export async function getOverview(
       period_net: s.period_net,
       period_pct: s.period_pct,
       sparkline: s.sparkline,
-    });
-  }
-  return out;
+    };
+  });
 }
 
 // ---- /api/followers/diff ----
@@ -278,8 +272,7 @@ export async function getFollowersDiff(
   const account = await fetchAccount(db, accountId);
   if (!account) return null;
 
-  const points = await fetchSnapshotPoints(db, accountId, from, to);
-  const ends = aggregateToBucketEnds(points, bucket);
+  const ends = aggregateToBucketEnds(await fetchDayEnds(db, accountId, from, to), bucket);
 
   // 最初のバケットの純増を出すため、from 直前の snapshot を基準にする。
   let prev: number | null = null;
@@ -346,27 +339,20 @@ export async function getLikesSeries(
       caption_head: string | null;
     }>();
 
-  const series: LikesSeriesItem[] = [];
-  for (const p of posts ?? []) {
-    const { results: pts } = await db
-      .prepare(
-        `SELECT collected_at, likes FROM post_snapshots
-         WHERE post_id = ? ORDER BY collected_at ASC`
-      )
-      .bind(p.id)
-      .all<LikesSeriesPoint>();
-    const list = pts ?? [];
-    const latest = list.length > 0 ? list[list.length - 1].likes : null;
-    series.push({
+  const list = posts ?? [];
+  const res = list.length > 0 ? await db.batch(list.flatMap((p) => thinnedStatements(db, p.id, p.posted_at, 's.collected_at, s.likes'))) : [];
+  const series: LikesSeriesItem[] = list.map((p, i) => {
+    const points = [...rowsOf<LikesSeriesPoint>(res, i * 2), ...rowsOf<LikesSeriesPoint>(res, i * 2 + 1)];
+    return {
       post_id: p.id,
       external_id: p.external_id,
       url: p.url,
       posted_at: p.posted_at,
       caption_head: p.caption_head,
-      latest_likes: latest,
-      points: list,
-    });
-  }
+      latest_likes: points.length > 0 ? points[points.length - 1].likes : null,
+      points,
+    };
+  });
 
   return { account_id: account.id, series };
 }
@@ -400,8 +386,7 @@ export async function getMonitor(
   if (!account) return null;
 
   const from = new Date(Date.now() - 14 * DAY_MS).toISOString();
-  const points = await fetchSnapshotPoints(db, accountId, from, null);
-  const daily = aggregateToBucketEnds(points, 'day');
+  const daily = await fetchDayEnds(db, accountId, from, null);
 
   const current = await db
     .prepare(
@@ -566,24 +551,10 @@ export async function getDailyExport(
   from: string | null,
   to: string | null
 ): Promise<DailyExport> {
-  let query = `SELECT collected_at, followers, following, posts, reach, views
-               FROM snapshots WHERE account_id = ?`;
-  const binds: unknown[] = [accountId];
-  if (from) {
-    query += ` AND collected_at >= ?`;
-    binds.push(from);
-  }
-  if (to) {
-    query += ` AND collected_at <= ?`;
-    binds.push(to);
-  }
-  query += ` ORDER BY collected_at ASC`;
-
-  const res = await db.prepare(query).bind(...binds).all<DailyRow>();
-
-  // カレンダー日(UTC)ごとの終値。asc 入力なので Map は初出順(=時系列順)を保ち、値は後勝ち。
-  const byDay = new Map<string, DailyRow>();
-  for (const r of res.results ?? []) byDay.set(r.collected_at.slice(0, 10), r);
+  // カレンダー日(UTC)ごとの終値。昇順。
+  const { results } = await dayEndsStatement(
+    db, 'snapshots', accountId, 's.collected_at, s.followers, s.following, s.posts, s.reach, s.views', 'utc', { from, to }
+  ).all<DailyRow>();
 
   const columns = [
     '日付', 'フォロー数', 'フォロワー数', '増減',
@@ -599,9 +570,9 @@ export async function getDailyExport(
 
   const rows: (string | number | null)[][] = [];
   let prev: DailyRow | null = null;
-  for (const [date, r] of byDay) {
+  for (const r of results ?? []) {
     rows.push([
-      date,
+      r.collected_at.slice(0, 10),
       r.following, r.followers, delta(r.followers, prev?.followers),
       r.posts, delta(r.posts, prev?.posts),
       r.reach, delta(r.reach, prev?.reach), pct(r.reach, prev?.reach),

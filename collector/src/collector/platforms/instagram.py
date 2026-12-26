@@ -44,7 +44,8 @@ import asyncio
 import json
 import logging
 import random
-from typing import Any
+import threading
+from typing import Any, Callable, TypeVar
 
 from curl_cffi import requests as curl_requests
 
@@ -96,11 +97,53 @@ _STEALTH_MEDIA_TYPE_MAP = {1: "image", 2: "video", 8: "carousel"}
 STEALTH_XHR_URL_PATTERN = r"graphql"
 STEALTH_WAIT_MS = 3000
 STEALTH_TIMEOUT_MS = 30_000
+# 手段3 の1アカウントあたりの上限 (秒)。STEALTH_TIMEOUT_MS はページ遷移1回の待ちにしか
+# 効かず、ブラウザ自体が固まると戻ってこない。2026-11-28〜12-01 に収集が固まり、systemd の
+# TimeoutStartSec で docker compose だけが殺されてコンテナが数日残った (6件) ため、
+# ここで打ち切って「その1件だけ失敗」に縮める。通常は1件30秒〜2分。
+STEALTH_HARD_TIMEOUT_SECONDS = 240.0
 _STEALTH_TIMELINE_KEY = "xdt_api__v1__feed__user_timeline_graphql_connection"
 
 
 class IGFetchError(Exception):
     """フォールバックチェーンの全手段が失敗したときに送出する。"""
+
+
+_T = TypeVar("_T")
+
+
+async def _run_in_daemon_thread(fn: Callable[[], _T], timeout: float) -> _T:
+    """`fn` を daemon スレッドで走らせ、`timeout` 秒で待つのをやめる。
+
+    `asyncio.to_thread` は既定の executor (非 daemon スレッド) を使うため、固まった
+    呼び出しがあると `asyncio.run` の後始末とインタプリタ終了の両方がそのスレッドを
+    待ち続け、プロセスが終わらない。daemon スレッドなら置き去りにしてもプロセスは
+    終了できる。時間切れは `TimeoutError`。
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[_T] = loop.create_future()
+
+    def _settle(value: Any, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(value)
+
+    def _target() -> None:
+        try:
+            value, error = fn(), None
+        except BaseException as exc:  # noqa: BLE001 - 呼び出し元へそのまま渡す
+            value, error = None, exc
+        try:
+            loop.call_soon_threadsafe(_settle, value, error)
+        except RuntimeError:
+            # 時間切れで置き去りにした後、ループが閉じてから戻ってきた場合。捨てる。
+            pass
+
+    threading.Thread(target=_target, name="ig-stealth", daemon=True).start()
+    return await asyncio.wait_for(future, timeout)
 
 
 def _build_headers(
@@ -439,7 +482,13 @@ class InstagramCollector:
                 ],
             )
 
-        response = await asyncio.to_thread(_do_fetch)
+        try:
+            response = await _run_in_daemon_thread(_do_fetch, STEALTH_HARD_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            raise IGFetchError(
+                f"stealth browser: no response for @{handle} within "
+                f"{STEALTH_HARD_TIMEOUT_SECONDS:.0f}s (browser hung; abandoned)"
+            ) from exc
 
         user_payload: dict[str, Any] | None = None
         timeline_payload: dict[str, Any] | None = None

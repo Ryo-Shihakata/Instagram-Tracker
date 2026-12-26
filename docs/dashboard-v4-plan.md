@@ -14,7 +14,7 @@
 | アカウント管理で全項目編集 | handle・表示名・active・managed をインライン編集 + 保存 + 削除(子データ cascade) | `accounts.ts`(handle/deleteAccount), `ui.ts`(PATCH handle/DELETE), dashboard 管理テーブル |
 | 概要のアカウント変更に「全アカウント」全体概要 | アカウント選択に「全アカウント」を追加。全 active アカウントの現フォロワー・前日比・期間純増・スパークライン一覧 + アカウント別純増バー | `analytics.getOverview`, `/ui/overview` `/api/overview`, dashboard overview-all |
 | PWA(iOS 含め完全対応) | Workers Static Assets + manifest.webmanifest + sw.js(shell/runtime cache) + iOS メタ(apple-touch/status-bar/capable)+ theme-color + safe-area | `public/`, `wrangler.jsonc` assets, `theme.ts` headMeta/SW_REGISTER |
-| appname: SCTracker | タイトル/manifest/ブランド/apple-title に反映 | 全体 |
+| appname: Instagram-Tracker | タイトル/manifest/ブランド/apple-title に反映 | 全体 |
 | 投稿別分析: 実 content 表示・崩れない | collector が thumbnail_url + caption_full を取得 → ingest が upsert で最新化 → worker `/img/:post_id` がサーバー側プロキシ配信(失効/失敗はプレースホルダ)→ 固定サイズサムネ + 2行クランプで崩れない | migration 0003, `queries.ts`, `ingest.ts`, `routes/img.ts`, collector(instagram/instagram_graph/models/main) |
 
 ## 検証(2026-07-06、ローカル wrangler dev + 実データ投入)

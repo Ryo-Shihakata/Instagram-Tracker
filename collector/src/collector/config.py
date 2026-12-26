@@ -37,7 +37,7 @@ def _normalize_handle(handle: str) -> str:
 
     Instagram handle は `[a-z0-9._]` を含みうるが環境変数名に `.` は使えないため、
     英数字以外を `_` に潰して大文字化する。例: `example_account_b` ->
-    `HIGASHIFUKUOKA_SEITOKAI`、`some.handle` -> `SOME_HANDLE`。
+    `EXAMPLE_ACCOUNT_B`、`some.handle` -> `SOME_HANDLE`。
     """
     return "".join(ch if ch.isalnum() else "_" for ch in handle).upper()
 

@@ -1,4 +1,4 @@
-# sns-follower-tracker v9: オーディエンス表示・レポート導線・Workers AI修理・高度分析
+# instagram-tracker v9: オーディエンス表示・レポート導線・Workers AI修理・高度分析
 
 ## Context
 

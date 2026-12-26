@@ -105,12 +105,17 @@ async def test_full_run_sends_ingest_payload_matching_contract(tmp_path, monkeyp
 
     assert exit_code == 0
     assert ingest_route.called
-    assert ingest_route.call_count == 1
+    # アカウントごとに1回ずつ送る (1回の /ingest を小さく保つ)
+    assert ingest_route.call_count == 2
 
-    sent_body = json.loads(ingest_route.calls[0].request.content)
-    assert set(sent_body.keys()) == {"snapshots", "runs"}
-    assert len(sent_body["snapshots"]) == 2
-    assert len(sent_body["runs"]) == 2
+    bodies = [json.loads(call.request.content) for call in ingest_route.calls]
+    for body in bodies:
+        assert set(body.keys()) == {"snapshots", "runs"}
+        assert len(body["snapshots"]) == 1
+        assert len(body["runs"]) == 1
+        assert body["snapshots"][0]["handle"] == body["runs"][0]["handle"]
+    assert {b["snapshots"][0]["handle"] for b in bodies} == {"acct1", "acct2"}
+    sent_body = bodies[0]
 
     snap = sent_body["snapshots"][0]
     assert snap["platform"] == "instagram"
@@ -162,8 +167,8 @@ async def test_all_failures_aborts_before_calling_ingest(tmp_path, monkeypatch):
 
     with LocalStore(_settings(tmp_path).local_db_path) as store:
         pending = store.pending_outbox()
-        assert len(pending) == 1
-        assert pending[0][1]["runs"][0]["status"] == "fail"
+        assert len(pending) == 2  # アカウントごとに1件
+        assert all(item["runs"][0]["status"] == "fail" for _, item in pending)
 
 
 async def _no_sleep(_seconds: float) -> None:

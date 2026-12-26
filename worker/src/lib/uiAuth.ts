@@ -11,7 +11,7 @@ import type { Context, Next } from 'hono';
 import type { Env } from '../types';
 import { timingSafeEqual } from './auth';
 
-const COOKIE_NAME = 'fjsc_settings_auth';
+const COOKIE_NAME = 'tracker_settings_auth';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30日
 
 type Ctx = Context<{ Bindings: Env }>;
@@ -82,15 +82,50 @@ export async function requireSettingsAuth(c: Ctx, next: Next) {
 
 // ---- credential 検証(暫定パスワード方式。OAuth 移行時はここだけ差し替える) ----
 
+// 総当たり対策: 同じ IP からの失敗が LOGIN_WINDOW_MS の間に LOGIN_MAX_FAILURES 回を超えたら
+// しばらく受け付けない。設定画面はアカウントの削除(全時系列ごと)までできるので、
+// パスワードを当てられると取り返しがつかない。
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+
+function clientIp(c: Ctx): string {
+  return c.req.header('CF-Connecting-IP') ?? 'unknown';
+}
+
+function isoTime(ms: number): string {
+  // login_attempts.attempted_at は ISO 文字列で揃える(比較は文字列)
+  return new Date(ms).toISOString();
+}
+
+async function recentFailures(c: Ctx, ip: string): Promise<number> {
+  const row = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ? AND attempted_at > ?`
+  )
+    .bind(ip, isoTime(Date.now() - LOGIN_WINDOW_MS))
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 /** POST /ui/auth/login のハンドラ本体。成功時はセッション cookie を発行する。 */
 export async function handleLogin(c: Ctx) {
   const secret = c.env.SETTINGS_PASSWORD;
   if (!secret) return c.json({ ok: true, required: false });
+  const ip = clientIp(c);
+  if ((await recentFailures(c, ip)) >= LOGIN_MAX_FAILURES) {
+    return c.json({ error: 'too many attempts. しばらく待ってからやり直してください' }, 429);
+  }
   const body = await c.req.json().catch(() => null);
   const password = body && typeof body.password === 'string' ? body.password : '';
   if (!password || !timingSafeEqual(password, secret)) {
+    const now = Date.now();
+    await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT INTO login_attempts (ip, attempted_at) VALUES (?, ?)`).bind(ip, isoTime(now)),
+      // 古い記録は都度掃除する(1日以上前)
+      c.env.DB.prepare(`DELETE FROM login_attempts WHERE attempted_at < ?`).bind(isoTime(now - 24 * 60 * 60 * 1000)),
+    ]);
     return c.json({ error: 'invalid password' }, 401);
   }
+  await c.env.DB.prepare(`DELETE FROM login_attempts WHERE ip = ?`).bind(ip).run();
   await issueSessionCookie(c);
   return c.json({ ok: true });
 }

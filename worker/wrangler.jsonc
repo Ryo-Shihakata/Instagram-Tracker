@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "sns-follower-tracker",
+  "name": "instagram-tracker",
   "main": "src/index.ts",
   "compatibility_date": "2024-12-05",
   "compatibility_flags": ["nodejs_compat"],
@@ -15,7 +15,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "sns-follower-tracker",
+      "database_name": "instagram-tracker",
       "database_id": "<your-d1-database-id>",
       "migrations_dir": "migrations"
     }
@@ -28,11 +28,11 @@
   },
   "vars": {
     // v10: Teams 通知のレポートリンク生成用(公開URLなので vars でよい)
-    "REPORT_BASE_URL": "https://sns-follower-tracker.<your-subdomain>.workers.dev"
+    "REPORT_BASE_URL": "https://instagram-tracker.<your-subdomain>.workers.dev"
   },
   "triggers": {
-    // 鮮度点検 cron (計画書 §5.7): 1日1回 /
-    // レポート生成 cron (docs/insights-reports-plan.md §4): 22:00 UTC = JST 7:00
-    "crons": ["15 3 * * *", "0 22 * * *"]
+    // 鮮度点検(計画書 §5.7)とレポート生成(docs/insights-reports-plan.md §4)を 22:00 UTC = JST 7:00 に続けて行う。
+    // 無料プランの定期実行はアカウント全体で 5 本までなので、1 本にまとめている
+    "crons": ["0 22 * * *"]
   }
 }

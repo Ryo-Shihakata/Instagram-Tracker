@@ -101,10 +101,10 @@ collector を再起動(または次回 systemd timer 実行)すると、`example
    ```
    # 例: example_account_a と example_account_b を追加
    IG_GRAPH_ACCOUNTS=example_account_a,example_account_b
-   IG_GRAPH_TOKEN_EIZOCREATOR_PROJECT=<長期トークン>
-   IG_GRAPH_USER_ID_EIZOCREATOR_PROJECT=<Instagram User ID>
-   IG_GRAPH_TOKEN_HIGASHIFUKUOKA_SEITOKAI=<長期トークン>
-   IG_GRAPH_USER_ID_HIGASHIFUKUOKA_SEITOKAI=<Instagram User ID>
+   IG_GRAPH_TOKEN_EXAMPLE_ACCOUNT_A=<長期トークン>
+   IG_GRAPH_USER_ID_EXAMPLE_ACCOUNT_A=<Instagram User ID>
+   IG_GRAPH_TOKEN_EXAMPLE_ACCOUNT_B=<長期トークン>
+   IG_GRAPH_USER_ID_EXAMPLE_ACCOUNT_B=<Instagram User ID>
    ```
 
    レガシーの `IG_GRAPH_TOKEN` / `IG_GRAPH_USER_ID`(サフィックスなし)は引き続き

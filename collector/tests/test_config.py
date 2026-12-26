@@ -45,10 +45,10 @@ def test_no_graph_env_yields_empty_map():
 
 def test_ig_graph_accounts_adds_per_handle(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("IG_GRAPH_ACCOUNTS", "example_account_a, example_account_b")
-    monkeypatch.setenv("IG_GRAPH_TOKEN_EIZOCREATOR_PROJECT", "tok-a")
-    monkeypatch.setenv("IG_GRAPH_USER_ID_EIZOCREATOR_PROJECT", "111")
-    monkeypatch.setenv("IG_GRAPH_TOKEN_HIGASHIFUKUOKA_SEITOKAI", "tok-b")
-    monkeypatch.setenv("IG_GRAPH_USER_ID_HIGASHIFUKUOKA_SEITOKAI", "222")
+    monkeypatch.setenv("IG_GRAPH_TOKEN_EXAMPLE_ACCOUNT_A", "tok-a")
+    monkeypatch.setenv("IG_GRAPH_USER_ID_EXAMPLE_ACCOUNT_A", "111")
+    monkeypatch.setenv("IG_GRAPH_TOKEN_EXAMPLE_ACCOUNT_B", "tok-b")
+    monkeypatch.setenv("IG_GRAPH_USER_ID_EXAMPLE_ACCOUNT_B", "222")
     accounts = _from_env().ig_graph_accounts
     assert accounts == {
         "example_account_a": {"token": "tok-a", "ig_user_id": "111"},
@@ -79,3 +79,15 @@ def test_handle_with_dot_is_normalized(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("IG_GRAPH_USER_ID_SOME_HANDLE", "333")
     accounts = _from_env().ig_graph_accounts
     assert accounts == {"some.handle": {"token": "tok", "ig_user_id": "333"}}
+
+
+def test_watchdog_seconds_default_and_override(monkeypatch) -> None:
+    from collector import main as collector_main
+
+    monkeypatch.delenv("COLLECTOR_WATCHDOG_SECONDS", raising=False)
+    assert collector_main._watchdog_seconds() == collector_main.DEFAULT_WATCHDOG_SECONDS
+    monkeypatch.setenv("COLLECTOR_WATCHDOG_SECONDS", "600")
+    assert collector_main._watchdog_seconds() == 600
+    for bad in ("", "abc", "0", "-5"):
+        monkeypatch.setenv("COLLECTOR_WATCHDOG_SECONDS", bad)
+        assert collector_main._watchdog_seconds() == collector_main.DEFAULT_WATCHDOG_SECONDS

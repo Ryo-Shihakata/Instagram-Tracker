@@ -16,7 +16,7 @@ StartLimitBurst=2
 [Service]
 Type=oneshot
 User=collector-host
-WorkingDirectory=/home/collector-host/apps/sns-follower-tracker/collector
+WorkingDirectory=/home/collector-host/apps/instagram-tracker/collector
 ExecStart=/usr/bin/docker compose run --rm collector --graph-only
 TimeoutStartSec=900
 Restart=on-failure

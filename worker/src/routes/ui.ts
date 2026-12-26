@@ -1,30 +1,23 @@
 import { Hono } from 'hono';
 import type { Env } from '../types';
-import { createAccount, updateAccount, deleteAccount, type AccountPatch } from '../lib/accounts';
-import { getPostsWithLatest, getPostSeries, setEventAcknowledged } from '../lib/queries';
-import {
-  getSummary,
-  getFollowersDiff,
-  getLikesSeries,
-  getMonitor,
-  getOverview,
-  getAudienceStats,
-  normalizeBucket,
-} from '../lib/analytics';
+import { createAccount, updateAccount, deleteAccount, normalizeHandle, type AccountPatch } from '../lib/accounts';
+import { setEventAcknowledged } from '../lib/queries';
 import { renderReportHtml } from '../lib/reportHtml';
 import { getSettingsMap } from '../lib/settings';
 import { isAuthed, handleLogin, requireSettingsAuth } from '../lib/uiAuth';
+import { bumpDataVersion } from '../lib/cache';
+import { readRoutes, parseId } from './read';
 
 /**
  * ダッシュボード(同一オリジン)専用の内部エンドポイント。
  *
- * 設計判断: 計画書 §5.5 は "UI→自API呼び出しは同一オリジンのセッションで許可
- * (実装時は Access JWT 検証 or UI 専用パス)" としており、本実装は後者
- * (UI 専用パス)を採用した。本番では Cloudflare Access がこのパス自体を含む
- * ダッシュボード全体を保護する前提のため、ここでは Bearer 認証を要求しない
- * (INGEST_SECRET / READ_API_TOKEN をブラウザに渡さずに済む)。
- * ローカル wrangler dev では Access がないため実質無防備だが、本タスクは
- * ローカル検証のみが対象のため許容している。
+ * 計画書 §5.5 の「UI 専用パス」方式。Bearer を要求しないので INGEST_SECRET /
+ * READ_API_TOKEN をブラウザに渡さずに済む。
+ *
+ * 注意: 読み取り(/ui/summary 等・managed アカウントのリーチやフォロワー属性を含む)には
+ * 認証が無い。URL を知っていれば誰でも見られるので、公開したくない場合は Cloudflare Access などを
+ * 前段に置く。書き込みは設定パスワードの cookie(requireSettingsAuth)と Origin 確認(index.ts)で
+ * 守っている。イベントの既読化(PATCH /ui/events/:id)だけは誰でもできる仕様(docs/settings-auth.md)。
  */
 const ui = new Hono<{ Bindings: Env }>();
 
@@ -32,85 +25,8 @@ const ui = new Hono<{ Bindings: Env }>();
 // /api/reports 系(バックエンドは別実装)からクライアント側で取得する。D1 には触れない。
 ui.get('/report', (c) => c.html(renderReportHtml()));
 
-ui.get('/posts', async (c) => {
-  const accountIdParam = c.req.query('account_id');
-  if (!accountIdParam) return c.json({ error: 'account_id is required' }, 400);
-  const accountId = Number(accountIdParam);
-  if (!Number.isInteger(accountId)) return c.json({ error: 'invalid account_id' }, 400);
-  const limit = Number(c.req.query('limit') ?? '20') || 20;
-  const data = await getPostsWithLatest(c.env.DB, accountId, limit);
-  return c.json({ posts: data });
-});
-
-ui.get('/posts/:post_id/series', async (c) => {
-  const postId = Number(c.req.param('post_id'));
-  if (!Number.isInteger(postId)) return c.json({ error: 'invalid post_id' }, 400);
-  const data = await getPostSeries(c.env.DB, postId);
-  return c.json({ series: data });
-});
-
-// ---- ダッシュボード v3 の同一オリジン読取(トークン非埋込。/api/* と同じ計算を共有)----
-
-function uiAccountId(v: string | undefined): number | null {
-  if (!v) return null;
-  const n = Number(v);
-  return Number.isInteger(n) ? n : null;
-}
-
-ui.get('/summary', async (c) => {
-  const accountId = uiAccountId(c.req.query('account_id'));
-  if (accountId === null) return c.json({ error: 'account_id is required' }, 400);
-  const from = c.req.query('from') ?? null;
-  const to = c.req.query('to') ?? null;
-  const data = await getSummary(c.env.DB, accountId, from, to);
-  if (!data) return c.json({ error: 'account not found' }, 404);
-  return c.json({ summary: data });
-});
-
-ui.get('/followers/diff', async (c) => {
-  const accountId = uiAccountId(c.req.query('account_id'));
-  if (accountId === null) return c.json({ error: 'account_id is required' }, 400);
-  const from = c.req.query('from') ?? null;
-  const to = c.req.query('to') ?? null;
-  const bucket = normalizeBucket(c.req.query('bucket'));
-  const data = await getFollowersDiff(c.env.DB, accountId, from, to, bucket);
-  if (!data) return c.json({ error: 'account not found' }, 404);
-  return c.json({ diff: data });
-});
-
-ui.get('/likes/series', async (c) => {
-  const accountId = uiAccountId(c.req.query('account_id'));
-  if (accountId === null) return c.json({ error: 'account_id is required' }, 400);
-  const limitParam = Number(c.req.query('limit') ?? '6');
-  const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 12) : 6;
-  const data = await getLikesSeries(c.env.DB, accountId, limit);
-  if (!data) return c.json({ error: 'account not found' }, 404);
-  return c.json({ likes: data });
-});
-
-ui.get('/monitor', async (c) => {
-  const accountId = uiAccountId(c.req.query('account_id'));
-  if (accountId === null) return c.json({ error: 'account_id is required' }, 400);
-  const data = await getMonitor(c.env.DB, accountId);
-  if (!data) return c.json({ error: 'account not found' }, 404);
-  return c.json({ monitor: data });
-});
-
-// 概要の「全アカウント」表示用。active な全アカウントの増減サマリー。
-ui.get('/overview', async (c) => {
-  const from = c.req.query('from') ?? null;
-  const to = c.req.query('to') ?? null;
-  const items = await getOverview(c.env.DB, from, to);
-  return c.json({ overview: items });
-});
-
-ui.get('/audience', async (c) => {
-  const accountId = uiAccountId(c.req.query('account_id'));
-  if (accountId === null) return c.json({ error: 'account_id is required' }, 400);
-  const data = await getAudienceStats(c.env.DB, accountId);
-  if (!data) return c.json({ error: 'account not found' }, 404);
-  return c.json({ audience: data });
-});
+// 読み取り系(/ui/summary ほか)は /api と共通(routes/read.ts)。トークンは要らない。
+ui.route('/', readRoutes());
 
 // v11: 設定ビューの権限管理(docs/settings-auth.md)。SETTINGS_PASSWORD 未設定なら開放。
 ui.get('/auth/status', async (c) => c.json(await isAuthed(c)));
@@ -146,7 +62,7 @@ ui.put('/app-settings', requireSettingsAuth, async (c) => {
 
 ui.post('/accounts', requireSettingsAuth, async (c) => {
   const body = await c.req.json().catch(() => null);
-  if (!body || typeof body.platform_id !== 'string' || typeof body.handle !== 'string' || !body.handle.trim()) {
+  if (!body || typeof body.platform_id !== 'string' || typeof body.handle !== 'string' || !normalizeHandle(body.handle)) {
     return c.json({ error: 'platform_id and handle are required' }, 400);
   }
   const platform = await c.env.DB
@@ -163,6 +79,7 @@ ui.post('/accounts', requireSettingsAuth, async (c) => {
       active: body.active,
       managed: body.managed,
     });
+    await bumpDataVersion(c.env.DB);
     return c.json({ id }, 201);
   } catch {
     return c.json({ error: 'account already exists for this platform_id + handle' }, 409);
@@ -170,8 +87,8 @@ ui.post('/accounts', requireSettingsAuth, async (c) => {
 });
 
 ui.patch('/accounts/:id', requireSettingsAuth, async (c) => {
-  const id = Number(c.req.param('id'));
-  if (!Number.isInteger(id)) return c.json({ error: 'invalid id' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (id === null) return c.json({ error: 'invalid id' }, 400);
   const body = await c.req.json().catch(() => null);
   if (!body) return c.json({ error: 'invalid body' }, 400);
 
@@ -180,7 +97,7 @@ ui.patch('/accounts/:id', requireSettingsAuth, async (c) => {
   if ('managed' in body) patch.managed = Boolean(body.managed);
   if ('display_name' in body) patch.display_name = body.display_name;
   if ('handle' in body) {
-    if (typeof body.handle !== 'string' || !body.handle.trim()) {
+    if (typeof body.handle !== 'string' || !normalizeHandle(body.handle)) {
       return c.json({ error: 'handle must be a non-empty string' }, 400);
     }
     patch.handle = body.handle.trim();
@@ -194,6 +111,7 @@ ui.patch('/accounts/:id', requireSettingsAuth, async (c) => {
 
   try {
     const updated = await updateAccount(c.env.DB, id, patch);
+    await bumpDataVersion(c.env.DB);
     return c.json({ account: updated });
   } catch {
     // handle 変更で UNIQUE(platform_id, handle) 衝突
@@ -202,22 +120,24 @@ ui.patch('/accounts/:id', requireSettingsAuth, async (c) => {
 });
 
 ui.delete('/accounts/:id', requireSettingsAuth, async (c) => {
-  const id = Number(c.req.param('id'));
-  if (!Number.isInteger(id)) return c.json({ error: 'invalid id' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (id === null) return c.json({ error: 'invalid id' }, 400);
   const ok = await deleteAccount(c.env.DB, id);
   if (!ok) return c.json({ error: 'account not found' }, 404);
+  await bumpDataVersion(c.env.DB);
   return c.json({ ok: true });
 });
 
 ui.patch('/events/:id', async (c) => {
-  const id = Number(c.req.param('id'));
-  if (!Number.isInteger(id)) return c.json({ error: 'invalid id' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (id === null) return c.json({ error: 'invalid id' }, 400);
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body.acknowledged !== 'boolean') {
     return c.json({ error: 'acknowledged (boolean) is required' }, 400);
   }
   const changed = await setEventAcknowledged(c.env.DB, id, body.acknowledged);
   if (!changed) return c.json({ error: 'event not found' }, 404);
+  await bumpDataVersion(c.env.DB);
   return c.json({ ok: true });
 });
 

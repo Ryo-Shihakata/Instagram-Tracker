@@ -1,7 +1,8 @@
 # CI/CD（GitHub Actions によるデプロイ）
 
 worker と collector、それぞれを対象パスの変更をトリガーに自動デプロイする。
-2つの workflow は独立していて、片方の変更がもう片方をデプロイすることはない。
+PR では `.github/workflows/test.yml` が worker（型・vitest）と collector（pytest）を試すだけで、何も公開しない。
+デプロイの2つの workflow は独立していて、片方の変更がもう片方をデプロイすることはない。
 
 - `.github/workflows/deploy-worker.yml` — Cloudflare Workers(`worker/`)
 - `.github/workflows/deploy-collector.yml` — 自宅VM上のcollector(`collector/`)
@@ -10,16 +11,14 @@ worker と collector、それぞれを対象パスの変更をトリガーに自
 
 > **secrets はコード側に書かれていない。** ユーザーがリポジトリの
 > **Settings → Secrets and variables → Actions** で下記を登録する必要がある。
-> 登録するまでどちらの workflow も失敗する。
+> 登録したら、同じ画面の **Variables** に `AUTO_DEPLOY` = `true` を足す。足すまでは push しても動かない（手動実行はできる）。
 
 ## 1. deploy-worker.yml
 
 トリガー: `main` への push かつ `worker/**` に変更があったとき（+ 手動実行）。
 
 処理: checkout → Node.js セットアップ → `npm ci`（`worker/`）→
-`wrangler d1 migrations apply sns-follower-tracker --remote` → `wrangler deploy`。
-D1 migrations適用とdeployは `cloudflare/wrangler-action@v3` の1ステップ内で順に実行する
-（同じ `workingDirectory: worker` で完結させるため）。
+型チェックとテスト → `npm run deploy`（D1 の migrations を当ててから公開する。migrations が失敗したら公開しない）。
 
 ### 必要な GitHub Secrets
 
@@ -72,14 +71,13 @@ echo "<公開鍵の中身>" >> ~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
 ```
 
-また、VM上の同期先ディレクトリ（`/home/<VM_USER>/apps/sns-follower-tracker/collector/`）は
+また、VM上の同期先ディレクトリ（`/home/<VM_USER>/apps/instagram-tracker/collector/`）は
 事前にVM側で作成し、`.env`（`collector/.env.example`参照）を配置しておくこと。
 このディレクトリが存在しない、または `.env` が無い状態でworkflowを回すと、
 `rsync`は成功してもcollector自体は起動できない。
 
-> 現状のsystemd unit例（`collector/deploy/systemd/collector.service`）は
-> `WorkingDirectory=/opt/sns-follower-tracker/collector` を指しているため、
-> `/home/<VM_USER>/apps/...` を使う場合はunitファイルのパスも合わせて書き換えること。
+> systemd unit の正本はリポジトリ直下の `deploy/systemd/`（`WorkingDirectory=/home/collector-host/apps/...`）。
+> CI は `collector/` だけを同期し unit は配らないので、unit を変えたときは VM で手動配置する。
 
 ## Tailscale方式 vs self-hosted runner
 
@@ -95,7 +93,7 @@ chmod 600 ~/.ssh/authorized_keys
 | GitHub側の要求 | 追加コスト無し（public/privateどちらでも動く） | self-hosted runnerはpublicリポジトリでは推奨されない（fork PRからの任意コード実行リスク） |
 | 向いているケース | 今回のようにVMが基本イントラ限定・Tailscaleが既に使える場合 | ネットワーク的にTailscale導入が難しい／runnerを複数workflowで使い回したい場合 |
 
-このプロジェクトは非公開リポジトリかつVMがTailscale管理下にあるため、Tailscale方式を採用した。
+VMがTailscale管理下にあり、公開リポジトリでは self-hosted runner が推奨されないため、Tailscale方式を採用した。
 self-hosted runner方式に切り替える場合は、VM上で
 [Actions runnerのセットアップ手順](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners)
 に従いrunnerを登録し、`deploy-collector.yml`の`runs-on`を`self-hosted`に変更、

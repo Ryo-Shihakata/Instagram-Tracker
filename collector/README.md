@@ -32,11 +32,11 @@ uv run python -m collector.main
 
 ```bash
 uv sync --extra stealth
-uv run python -m scrapling install    # ブラウザバイナリ導入 (任意・現状 collector 本体は未対応)
+uv run python -m scrapling install    # ブラウザバイナリ導入
 ```
 
-現時点では `platforms/instagram.py` の手段3はスタブ (`NotImplementedError`) なので、
-このオプションを入れても即座に使えるわけではない (フェーズ6で実装予定)。
+そのうえで環境変数 `IG_ENABLE_STEALTH` を有効にすると、手段1が失敗したアカウントだけ手段3で取り直す
+(`.env.example` 参照)。Docker イメージには最初から入っている。
 
 ## Docker での実行
 
@@ -55,12 +55,16 @@ docker compose run --rm collector --dry-run  # 動作確認だけしたい場合
 
 前提: Ubuntu Server 上に Docker / Docker Compose plugin (`docker compose`) が導入済み。
 
-1. リポジトリを配置する (パスは任意。以下は `deploy/systemd/*.service` の既定値に合わせた例):
+unit ファイルの正本はリポジトリ直下の `deploy/systemd/`（`collector/` の外。実行するマシンの
+`/etc/systemd/system/` に置く）。CI は `collector/` だけを VM に同期するので、unit を
+変えたときは手で配置し直す。
+
+1. collector を配置する (本番は CI が `~/apps/instagram-tracker/collector/` へ同期する。
+   unit の `WorkingDirectory`・`User` はそのパスに合わせてある):
    ```bash
-   sudo mkdir -p /opt/sns-follower-tracker
-   sudo chown "$USER":"$USER" /opt/sns-follower-tracker
-   git clone <this-repo-url> /opt/sns-follower-tracker
-   cd /opt/sns-follower-tracker/collector
+   mkdir -p ~/apps/instagram-tracker
+   git clone <this-repo-url> /tmp/sft && cp -r /tmp/sft/collector ~/apps/instagram-tracker/
+   cd ~/apps/instagram-tracker/collector
    cp .env.example .env
    $EDITOR .env   # WORKERS_BASE_URL / INGEST_SECRET / YOUTUBE_API_KEY 等を設定
    mkdir -p data
@@ -71,12 +75,12 @@ docker compose run --rm collector --dry-run  # 動作確認だけしたい場合
    docker compose run --rm collector --dry-run
    docker compose run --rm collector
    ```
-3. systemd unit を配置する。`WorkingDirectory` を実際の配置パスに合わせて
-   `deploy/systemd/collector.service` を編集してから:
+3. systemd unit を配置する (リポジトリ直下の `deploy/systemd/` から。`User`・
+   `WorkingDirectory` が違う環境では編集してから):
    ```bash
-   sudo cp deploy/systemd/collector.service deploy/systemd/collector.timer /etc/systemd/system/
+   sudo cp deploy/systemd/collector.{service,timer} deploy/systemd/collector-graph.{service,timer} /etc/systemd/system/
    sudo systemctl daemon-reload
-   sudo systemctl enable --now collector.timer
+   sudo systemctl enable --now collector.timer collector-graph.timer
    ```
 4. 確認:
    ```bash
@@ -87,6 +91,18 @@ docker compose run --rm collector --dry-run  # 動作確認だけしたい場合
 
 `collector.timer` は 02:15 / 10:15 / 18:15 (マシンのローカルタイムゾーン) に
 `RandomizedDelaySec=600` の揺らぎを付けて起動する (docs/implementation-plan.md §8 トラックC3)。
+`collector-graph.timer` は毎時45分に managed アカウントだけを Graph API で取る。
+
+全件収集 (25分前後) と毎時の graph-only は時間が重なることがある。どちらも同じ
+`data/local.sqlite` を使うので、outbox の送信は `local.sqlite.flush.lock` のファイルロックで
+1プロセスずつに絞っている (2026-12 までは重なると同じ送信が二重に届き、収集記録が重複していた)。
+
+1回の実行には上限時間がある (全件 1740秒 / graph-only 840秒。`COLLECTOR_WATCHDOG_SECONDS`
+で変更可)。systemd の `TimeoutStartSec` より先に Python 側で終わらせないと、
+`docker compose run` だけが殺されてコンテナが残る。
+
+outbox の `sent` は 0=未送信 / 1=送信済み / 2=worker が恒久的に拒否 (400 等。理由は
+`last_error`)。拒否された1件が後ろの送信を詰まらせないよう、2 にして先へ進む。
 
 ## D1 が失われたときの復旧 (resync)
 
@@ -102,13 +118,11 @@ uv run python ../scripts/resync_d1_from_local.py \
   --dry-run     # まず件数だけ確認してから --dry-run を外して本実行する
 ```
 
-## 既知の逸脱・未実装 (フェーズ6予定)
+## 計画書との違い
 
-- Instagram の手段2 (HTML 埋め込み抽出) / 手段3 (ステルスブラウザ) は
-  `platforms/instagram.py` にスタブ (`NotImplementedError`) のみ。手段1が
-  ブロックされ始めたら実装する。
+- Instagram の手段2 (HTML 埋め込み抽出) は、値が HTML に入っていなかったため実装していない
+  (`platforms/instagram.py` のコメント参照)。手段1の次は手段3へ進む。
 - TLS/JA3 偽装は計画書が指定する Scrapling の Fetcher ではなく `curl_cffi` を
   直接使っている (`platforms/instagram.py` 冒頭のコメント参照)。Scrapling の
   非ブラウザ Fetcher が import 時点で playwright/patchright に依存しており、
   重い `fetchers` extra を必須にしてしまうため。
-- `instagram_graph.py` (管理アカウント向け公式 Graph API) は未着手 (フェーズ6)。

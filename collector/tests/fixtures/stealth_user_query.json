@@ -3,8 +3,8 @@
     "user": {
       "pk": "1234567890",
       "username": "example_account",
-      "full_name": "福岡実業高校 生徒会",
-      "biography": "福岡実業高校 生徒会公式アカウントです。",
+      "full_name": "サンプル高校 生徒会",
+      "biography": "サンプル高校 生徒会公式アカウントです。",
       "is_private": false,
       "follower_count": 1234,
       "following_count": 10,

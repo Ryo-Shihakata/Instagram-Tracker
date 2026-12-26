@@ -4,7 +4,7 @@
  *     (セマンティックカラー / タイポ / 角丸 / 余白)。ブランドアクセント=Cloudflareオレンジ #f6821f、
  *     インタラクティブ=ブルー、サーフェス階層 canvas/elevated/base、セマンティック emerald/red/yellow。
  *   - フォント Noto Sans JP(Google Fonts。CSPは未設定のため読込可。SW がオフライン用にキャッシュ)。
- *   - PWA(SCTracker)の <head> メタ(manifest / apple-touch / theme-color / iOS対応)。
+ *   - PWA(Instagram-Tracker)の <head> メタ(manifest / apple-touch / theme-color / iOS対応)。
  *   - Phosphor 風のインライン SVG アイコン。
  *
  * データ可視化の系列色(--followers 等)は v3 で dataviz バリデータを通した配色をそのまま維持し、
@@ -166,7 +166,7 @@ const FONT_LINKS = `
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;800&display=swap" />`;
 
 /**
- * PWA(SCTracker)対応の <head> メタ群を返す(<style> は各ページで別途差し込む)。
+ * PWA(Instagram-Tracker)対応の <head> メタ群を返す(<style> は各ページで別途差し込む)。
  * iOS のホーム画面追加・ステータスバー・セーフエリアに対応。
  */
 export function headMeta(title: string, opts?: { themeColor?: string }): string {
@@ -178,8 +178,8 @@ export function headMeta(title: string, opts?: { themeColor?: string }): string 
 <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" />
 <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-<meta name="application-name" content="SCTracker" />
-<meta name="apple-mobile-web-app-title" content="SCTracker" />
+<meta name="application-name" content="Instagram-Tracker" />
+<meta name="apple-mobile-web-app-title" content="Instagram-Tracker" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -199,7 +199,7 @@ if ('serviceWorker' in navigator) {
 
 /** サイドバー/ヘッダーのロゴ(assets の SVG を参照)。 */
 export function logoImg(size = 24): string {
-  return `<img src="/icons/icon.svg" width="${size}" height="${size}" alt="SCTracker" style="border-radius:6px;display:block" />`;
+  return `<img src="/icons/icon.svg" width="${size}" height="${size}" alt="Instagram-Tracker" style="border-radius:6px;display:block" />`;
 }
 
 /** Phosphor 風インライン SVG アイコン(24x24, currentColor)。 */

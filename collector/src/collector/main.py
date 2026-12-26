@@ -5,9 +5,13 @@
   2. 処理順をシャッフル (IP を焼かないための礼儀)
   3. アカウントごとに jitter 待機 -> 取得 (失敗時は指数バックオフで1回だけ再試行)
   4. 成功分はローカル SQLite (snapshots/post_snapshots) に必ず記録
-  5. この run 分の snapshots/runs を outbox に積む
+  5. この run 分の snapshots/runs を **アカウントごとに1件ずつ** outbox に積む
+     (1回の /ingest を小さくして worker の処理時間・D1 問い合わせ数を抑え、
+     1件が拒否されても他のアカウント分は届くようにする)
   6. 全滅 (成功0件) なら **ここで即中断** し、outbox は送らない (IP を焼かないため)
-  7. 未送信の outbox をまとめて `/ingest` に flush、成功した分だけ sent 済みにする
+  7. 未送信の outbox を `/ingest` に flush、成功した分だけ sent 済みにする。
+     同時に走る別の run (毎時の graph-only と全件収集が重なる) と二重に送らないよう、
+     flush はファイルロックの中で行う
 
 `--dry-run` は実ネットワークアクセスなしのモック値でローカル保存だけ確認する。
 """
@@ -16,17 +20,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import fcntl
+import faulthandler
 import logging
+import os
 import random
 import time
 from datetime import datetime, timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import httpx
 
 from collector.client import WorkersClient
 from collector.config import Settings
 from collector.models import Metrics, PostMetrics
 from collector.platforms.base import Collector
 from collector.platforms.registry import build_collectors, build_graph_collectors, select_collector
+from collector.redact import error_text, install_log_redaction
 from collector.store import LocalStore
 from collector.token_refresh import refresh_graph_tokens
 
@@ -128,29 +140,90 @@ def _should_fetch_audience(
 async def _fetch_with_retry(
     collector: Collector, handle: str
 ) -> tuple[Metrics | None, str | None]:
-    """1アカウント最大1回・指数バックオフでの再試行 (計画書 §5.2)。"""
+    """1アカウント最大1回・指数バックオフでの再試行 (計画書 §5.2)。
+
+    失敗時のエラー文は ingest 経由でダッシュボードのイベントに出るので、
+    秘密を伏せて短くしてから返す。
+    """
     try:
         return await collector.fetch(handle), None
     except Exception as exc:  # noqa: BLE001 - 収集失敗はrun失敗として記録するため広く捕捉
-        logger.warning("first attempt failed for @%s: %s", handle, exc)
+        logger.warning("first attempt failed for @%s: %s", handle, error_text(exc))
 
     await asyncio.sleep(RETRY_BACKOFF_SECONDS)
     try:
         return await collector.fetch(handle), None
     except Exception as exc:  # noqa: BLE001
-        logger.warning("retry failed for @%s: %s", handle, exc)
-        return None, str(exc)
+        message = error_text(exc)
+        logger.warning("retry failed for @%s: %s", handle, message)
+        return None, message
+
+
+# worker が「この中身は何度送っても受け付けない」と返すステータス。これ以外
+# (5xx・401/403 の設定ミス・404 のルート不在・408/429・通信エラー) は次の run で再送する。
+# 404 を再送側に置くのは、2026-07-18 に /accounts が誤って無効化されたような
+# 「worker 側が直れば通る」障害で送信データを捨てないため。
+_PERMANENT_REJECT_STATUSES = frozenset({400, 413, 422})
+
+# flush のロック待ちの上限 (秒)。取れなければ今回は送らず、次の run に任せる。
+FLUSH_LOCK_WAIT_SECONDS = 120.0
+
+
+@contextlib.asynccontextmanager
+async def _flush_lock(db_path: Path) -> AsyncIterator[bool]:
+    """同じ local.sqlite を使う別プロセスと flush が重ならないようにするロック。
+
+    取れたら True、待っても取れなければ False を yield する。`:memory:` (テスト) は常に True。
+    """
+    if str(db_path) == ":memory:":
+        yield True
+        return
+    lock_path = db_path.with_name(db_path.name + ".flush.lock")
+    with open(lock_path, "a+") as fh:
+        waited = 0.0
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if waited >= FLUSH_LOCK_WAIT_SECONDS:
+                    yield False
+                    return
+                await asyncio.sleep(1.0)
+                waited += 1.0
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 async def _flush_outbox(client: WorkersClient, store: LocalStore) -> None:
-    for outbox_id, payload in store.pending_outbox():
-        try:
-            await client.post_ingest(payload)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("failed to flush outbox id=%s: %s; will retry next run", outbox_id, exc)
-            break
-        store.mark_outbox_sent([outbox_id])
-        logger.info("flushed outbox id=%s", outbox_id)
+    async with _flush_lock(store.db_path) as locked:
+        if not locked:
+            logger.warning("another run is flushing the outbox; leaving it for the next run")
+            return
+        # ロックを取ってから未送信を読み直す (待っている間に相手が送った分は含まれない)
+        for outbox_id, payload in store.pending_outbox():
+            try:
+                await client.post_ingest(payload)
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status in _PERMANENT_REJECT_STATUSES:
+                    reason = f"HTTP {status}: {error_text(exc.response.text)}"
+                    logger.error("ingest rejected outbox id=%s (%s); skipping it", outbox_id, reason)
+                    store.mark_outbox_rejected(outbox_id, reason)
+                    continue
+                logger.error(
+                    "failed to flush outbox id=%s: HTTP %s; will retry next run", outbox_id, status
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "failed to flush outbox id=%s: %s; will retry next run", outbox_id, error_text(exc)
+                )
+                break
+            store.mark_outbox_sent([outbox_id])
+            logger.info("flushed outbox id=%s", outbox_id)
 
 
 async def run_full(settings: Settings, graph_only: bool = False) -> int:
@@ -169,8 +242,8 @@ async def run_full(settings: Settings, graph_only: bool = False) -> int:
     jitter_min = int(remote_settings.get("jitter_min_seconds", DEFAULT_JITTER_MIN_SECONDS))
     jitter_max = int(remote_settings.get("jitter_max_seconds", DEFAULT_JITTER_MAX_SECONDS))
 
-    snapshots: list[dict[str, Any]] = []
-    runs: list[dict[str, Any]] = []
+    # アカウントごとの ingest 単位 ({"snapshots": [...], "runs": [...]})
+    items: list[dict[str, Any]] = []
     success_count = 0
     attempted_count = 0
 
@@ -250,26 +323,37 @@ async def run_full(settings: Settings, graph_only: bool = False) -> int:
                         store.mark_audience_fetched(
                             handle, _AUDIENCE_KIND_ONLINE_FOLLOWERS, collected_at
                         )
-                snapshots.append(_metrics_to_snapshot_dict(platform, handle, collected_at, metrics))
-                runs.append(
+                items.append(
                     {
-                        "platform": platform,
-                        "handle": handle,
-                        "ran_at": ran_at,
-                        "status": "ok",
-                        "followers": metrics.followers,
-                        "latency_ms": latency_ms,
+                        "snapshots": [
+                            _metrics_to_snapshot_dict(platform, handle, collected_at, metrics)
+                        ],
+                        "runs": [
+                            {
+                                "platform": platform,
+                                "handle": handle,
+                                "ran_at": ran_at,
+                                "status": "ok",
+                                "followers": metrics.followers,
+                                "latency_ms": latency_ms,
+                            }
+                        ],
                     }
                 )
             else:
-                runs.append(
+                items.append(
                     {
-                        "platform": platform,
-                        "handle": handle,
-                        "ran_at": ran_at,
-                        "status": "fail",
-                        "error": error,
-                        "latency_ms": latency_ms,
+                        "snapshots": [],
+                        "runs": [
+                            {
+                                "platform": platform,
+                                "handle": handle,
+                                "ran_at": ran_at,
+                                "status": "fail",
+                                "error": error,
+                                "latency_ms": latency_ms,
+                            }
+                        ],
                     }
                 )
 
@@ -277,7 +361,9 @@ async def run_full(settings: Settings, graph_only: bool = False) -> int:
             logger.warning("no accounts had a matching collector; nothing to do")
             return 0
 
-        store.enqueue_outbox({"snapshots": snapshots, "runs": runs}, _now_iso())
+        queued_at = _now_iso()
+        for item in items:
+            store.enqueue_outbox(item, queued_at)
 
         if success_count == 0:
             logger.error(
@@ -344,16 +430,39 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# 1回の実行の上限 (秒)。超えたらスタックトレースを出してプロセスごと終了する。
+# systemd の TimeoutStartSec (1800秒) が殺すのは `docker compose run` だけで、中の
+# コンテナは残り続ける (2026-11-28〜12-01 に6件が数日残った)。それより先に Python 側で
+# 終わらせれば `--rm` でコンテナも消える。通常の全件収集は25分前後。
+DEFAULT_WATCHDOG_SECONDS = 1740
+# graph-only (毎時) は collector-graph.service の TimeoutStartSec=900 より先に終わらせる。
+DEFAULT_GRAPH_ONLY_WATCHDOG_SECONDS = 840
+
+
+def _watchdog_seconds(graph_only: bool = False) -> int:
+    default = DEFAULT_GRAPH_ONLY_WATCHDOG_SECONDS if graph_only else DEFAULT_WATCHDOG_SECONDS
+    raw = os.environ.get("COLLECTOR_WATCHDOG_SECONDS", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO)
     args = build_arg_parser().parse_args(argv)
     settings = Settings.from_env()
     logging.getLogger().setLevel(settings.log_level)
+    # トークンが URL ごとログに残らないようにする (Graph API / YouTube / トークン更新)
+    install_log_redaction()
 
     if args.dry_run:
         asyncio.run(run_dry_run(settings))
         return 0
 
+    # どこで固まったかが journal に残るよう、終了前に全スレッドのトレースを出す。
+    faulthandler.dump_traceback_later(_watchdog_seconds(args.graph_only), exit=True)
     return asyncio.run(run_full(settings, graph_only=args.graph_only))
 
 

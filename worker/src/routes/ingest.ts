@@ -5,35 +5,14 @@ import { findAccount, type AccountRow } from '../lib/accounts';
 import { getSettingsMap, getNumberSetting } from '../lib/settings';
 import { checkAnomaly, fetchDailyDeltas, evaluatePostAlerts } from '../lib/anomaly';
 import { emitEvent } from '../lib/events';
+import { normalizeIso } from '../lib/time';
+import { num, str, writePosts, type IngestPostInput } from '../lib/ingestPosts';
+import { bumpDataVersion } from '../lib/cache';
 
 const ingest = new Hono<{ Bindings: Env }>();
 
 // 計画書 §5.5: POST /ingest は Bearer INGEST_SECRET
 ingest.use('*', requireBearer('INGEST_SECRET'));
-
-interface IngestPostInput {
-  external_id: string;
-  url?: string | null;
-  posted_at?: string | null;
-  media_type?: string | null;
-  caption_head?: string | null;
-  caption_full?: string | null;
-  thumbnail_url?: string | null;
-  likes?: number | null;
-  comments?: number | null;
-  views?: number | null;
-  reach?: number | null;
-  impressions?: number | null;
-  saved?: number | null;
-  // docs/insights-reports-plan.md §2.1 (Graph API 経路のみ。follows/profile_visits は
-  // フィード投稿のみ、watch time 2種はリールのみ)。
-  follows?: number | null;
-  profile_visits?: number | null;
-  shares?: number | null;
-  total_interactions?: number | null;
-  avg_watch_time_ms?: number | null;
-  total_watch_time_ms?: number | null;
-}
 
 interface IngestSnapshotInput {
   platform: string;
@@ -83,8 +62,10 @@ function isValidSnapshot(s: unknown): s is IngestSnapshotInput {
   return (
     typeof o.platform === 'string' &&
     typeof o.handle === 'string' &&
-    typeof o.collected_at === 'string' &&
-    typeof o.followers === 'number'
+    normalizeIso(o.collected_at) !== null &&
+    typeof o.followers === 'number' &&
+    Number.isInteger(o.followers) &&
+    o.followers >= 0
   );
 }
 
@@ -94,9 +75,22 @@ function isValidRun(r: unknown): r is IngestRunInput {
   return (
     typeof o.platform === 'string' &&
     typeof o.handle === 'string' &&
-    typeof o.ran_at === 'string' &&
+    normalizeIso(o.ran_at) !== null &&
     (o.status === 'ok' || o.status === 'fail')
   );
+}
+
+const ERROR_MAX = 1000;
+
+/**
+ * collector から来たエラー文をイベント・収集記録に入れる前に整える。
+ * URL に付いたトークン類(access_token= / sessionid=)を伏せ、長さを制限する。
+ * イベントはダッシュボードに出るので、万一の漏れをここでも止める。
+ */
+export function sanitizeError(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const redacted = v.replace(/(access_token|sessionid|client_secret)=[^&\s'"]+/gi, '$1=***');
+  return redacted.length > ERROR_MAX ? redacted.slice(0, ERROR_MAX) + '…' : redacted;
 }
 
 ingest.post('/', async (c) => {
@@ -105,6 +99,12 @@ ingest.post('/', async (c) => {
     return c.json({ error: 'body must include snapshots[] and/or runs[]' }, 400);
   }
 
+  if (
+    (body.snapshots !== undefined && !Array.isArray(body.snapshots)) ||
+    (body.runs !== undefined && !Array.isArray(body.runs))
+  ) {
+    return c.json({ error: 'snapshots and runs must be arrays' }, 400);
+  }
   const snapshots = body.snapshots ?? [];
   const runs = body.runs ?? [];
 
@@ -156,6 +156,8 @@ ingest.post('/', async (c) => {
 
   for (const s of snapshots) {
     const account = accountCache.get(`${s.platform}:${s.handle}`)!;
+    // 形式を揃えてから比較・保存する(検証済みなので null にはならない)
+    s.collected_at = normalizeIso(s.collected_at)!;
 
     // 直前(collected_at より前で最新)のスナップショットを、挿入前に取得しておく
     const prev = await db
@@ -176,15 +178,15 @@ ingest.post('/', async (c) => {
         account.id,
         s.collected_at,
         s.followers,
-        s.following ?? null,
-        s.posts ?? null,
-        s.reach ?? null,
-        s.views ?? null,
-        s.follows_gained ?? null,
-        s.follows_lost ?? null,
-        s.accounts_engaged ?? null,
-        s.total_interactions ?? null,
-        s.source ?? null
+        num(s.following),
+        num(s.posts),
+        num(s.reach),
+        num(s.views),
+        num(s.follows_gained),
+        num(s.follows_lost),
+        num(s.accounts_engaged),
+        num(s.total_interactions),
+        str(s.source, 50)
       )
       .run();
 
@@ -227,92 +229,30 @@ ingest.post('/', async (c) => {
       }
     }
 
-    for (const p of s.recent_posts ?? []) {
-      // 初回は INSERT。既存投稿は thumbnail_url(署名付きで失効する)/ caption を
-      // 最新値へ更新する。COALESCE で新値が null のときは既存値を維持。
-      await db
-        .prepare(
-          `INSERT INTO posts (account_id, external_id, url, posted_at, media_type, caption_head, caption_full, thumbnail_url)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (account_id, external_id) DO UPDATE SET
-             url = COALESCE(excluded.url, posts.url),
-             posted_at = COALESCE(excluded.posted_at, posts.posted_at),
-             media_type = COALESCE(excluded.media_type, posts.media_type),
-             caption_head = COALESCE(excluded.caption_head, posts.caption_head),
-             caption_full = COALESCE(excluded.caption_full, posts.caption_full),
-             thumbnail_url = COALESCE(excluded.thumbnail_url, posts.thumbnail_url)`
-        )
-        .bind(
-          account.id,
-          p.external_id,
-          p.url ?? null,
-          p.posted_at ?? null,
-          p.media_type ?? null,
-          p.caption_head ?? null,
-          p.caption_full ?? null,
-          p.thumbnail_url ?? null
-        )
-        .run();
-      postsUpserted += 1;
-
-      const postRow = await db
-        .prepare(`SELECT id FROM posts WHERE account_id = ? AND external_id = ?`)
-        .bind(account.id, p.external_id)
-        .first<{ id: number }>();
-      if (!postRow) continue; // 理論上到達しない
-
-      const postSnapRes = await db
-        .prepare(
-          `INSERT INTO post_snapshots (post_id, collected_at, likes, comments, views, reach, impressions, saved,
-                                       follows, profile_visits, shares, total_interactions,
-                                       avg_watch_time_ms, total_watch_time_ms, source)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (post_id, collected_at) DO NOTHING`
-        )
-        .bind(
-          postRow.id,
-          s.collected_at,
-          p.likes ?? null,
-          p.comments ?? null,
-          p.views ?? null,
-          p.reach ?? null,
-          p.impressions ?? null,
-          p.saved ?? null,
-          p.follows ?? null,
-          p.profile_visits ?? null,
-          p.shares ?? null,
-          p.total_interactions ?? null,
-          p.avg_watch_time_ms ?? null,
-          p.total_watch_time_ms ?? null,
-          s.source ?? null
-        )
-        .run();
-      if (postSnapRes.meta.changes > 0) postSnapshotsInserted += 1;
-    }
+    const recentPosts = Array.isArray(s.recent_posts) ? s.recent_posts : [];
+    const written = await writePosts(db, account.id, s.collected_at, str(s.source, 50), recentPosts);
+    postsUpserted += written.seen;
+    postSnapshotsInserted += written.snapshots;
 
     // フォロワー属性・オンライン時間帯(audience_stats)。UNIQUE 重複は無視。
-    for (const a of s.audience_stats ?? []) {
-      if (
-        !a ||
-        typeof a.kind !== 'string' ||
-        typeof a.bucket !== 'string' ||
-        typeof a.value !== 'number'
-      ) {
-        continue; // 検証は緩く、壊れた要素だけ黙って捨てる
-      }
-      const res = await db
-        .prepare(
-          `INSERT OR IGNORE INTO audience_stats (account_id, kind, bucket, value, collected_at)
-           VALUES (?, ?, ?, ?, ?)`
+    // 検証は緩く、壊れた要素だけ黙って捨てる
+    const stats = (Array.isArray(s.audience_stats) ? s.audience_stats : []).filter(
+      (a) => a && typeof a.kind === 'string' && typeof a.bucket === 'string' && typeof a.value === 'number' && Number.isFinite(a.value)
+    );
+    if (stats.length > 0) {
+      const res = await db.batch(
+        stats.map((a) =>
+          db
+            .prepare(`INSERT OR IGNORE INTO audience_stats (account_id, kind, bucket, value, collected_at) VALUES (?, ?, ?, ?, ?)`)
+            .bind(account.id, a.kind, a.bucket, a.value, s.collected_at)
         )
-        .bind(account.id, a.kind, a.bucket, a.value, s.collected_at)
-        .run();
-      if (res.meta.changes > 0) audienceStatsInserted += 1;
+      );
+      audienceStatsInserted += res.filter((r) => r.meta.changes > 0).length;
     }
 
     // 投稿の急伸/不調アラート(docs/insights-reports-plan.md §3-5)。
     // managed アカウントの投稿スナップショット書込後にインライン評価する。
-    if (account.managed === 1 && (s.recent_posts?.length ?? 0) > 0) {
+    if (account.managed === 1 && recentPosts.length > 0) {
       const alerts = await evaluatePostAlerts(db, account, s.collected_at, settingsMap);
       eventsCreated += alerts.eventsCreated;
     }
@@ -321,12 +261,14 @@ ingest.post('/', async (c) => {
   let runsRecorded = 0;
   for (const r of runs) {
     const account = accountCache.get(`${r.platform}:${r.handle}`)!;
+    const ranAt = normalizeIso(r.ran_at)!;
+    const error = sanitizeError(r.error);
     await db
       .prepare(
         `INSERT INTO collection_runs (account_id, ran_at, status, followers, error, latency_ms)
          VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .bind(account.id, r.ran_at, r.status, r.followers ?? null, r.error ?? null, r.latency_ms ?? null)
+      .bind(account.id, ranAt, r.status, num(r.followers), error, num(r.latency_ms))
       .run();
     runsRecorded += 1;
 
@@ -334,13 +276,14 @@ ingest.post('/', async (c) => {
       await emitEvent(db, {
         type: 'collect_fail',
         accountId: account.id,
-        message: `@${r.handle} 収集失敗: ${r.error ?? '(no error message)'}`,
-        payload: { error: r.error ?? null, ran_at: r.ran_at },
+        message: `@${r.handle} 収集失敗: ${error ?? '(no error message)'}`,
+        payload: { error, ran_at: ranAt },
       });
       eventsCreated += 1;
     }
   }
 
+  await bumpDataVersion(db);
   return c.json({
     ok: true,
     snapshots_inserted: snapshotsInserted,

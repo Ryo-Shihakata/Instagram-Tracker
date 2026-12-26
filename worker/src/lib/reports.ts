@@ -6,6 +6,7 @@
  * 数値はすべてここで確定し、LLM は解釈のみ(llm.ts)。LLM 失敗時も metrics
  * だけで reports に保存する(講評欠落でレポート自体を失わない)。
  */
+import { dayEndsStatement } from './dayEnds';
 import type { Env } from '../types';
 import { listAccounts, type AccountRow } from './accounts';
 import { median } from './anomaly';
@@ -13,6 +14,7 @@ import { selectProvider, generateCommentary, type LlmCommentary } from './llm';
 import { getAudienceStats, type AudienceStats } from './analytics';
 import { emitEvent } from './events';
 import { getSettingsMap } from './settings';
+import { COUNTER_LOOKBACK_MS, sumCounters, type CounterRow } from './dailyCounters';
 
 export type ReportKind = 'daily' | 'weekly' | 'monthly';
 
@@ -81,10 +83,17 @@ export function previousPeriod(kind: ReportKind, now: Date = new Date()): Report
 export function periodFromStart(kind: ReportKind, start: string): ReportPeriod | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return null;
   const ms = Date.parse(`${start}T00:00:00.000Z`);
-  if (!Number.isFinite(ms)) return null;
+  // 2026-02-30 のような存在しない日付は Date が繰り上げてしまうので往復で確かめる
+  if (!Number.isFinite(ms) || isoDate(ms) !== start) return null;
   if (kind === 'daily') return buildPeriod('daily', start, start);
-  if (kind === 'weekly') return buildPeriod('weekly', start, isoDate(ms + 6 * DAY_MS));
   const d = new Date(ms);
+  // 週報は月曜始まり・月報は1日始まり(cron の previousPeriod と同じ区切り)。
+  // ずれた開始日で regenerate すると、一覧に存在しない期間のレポートが増えてしまう。
+  if (kind === 'weekly') {
+    if (d.getUTCDay() !== 1) return null;
+    return buildPeriod('weekly', start, isoDate(ms + 6 * DAY_MS));
+  }
+  if (d.getUTCDate() !== 1) return null;
   return buildPeriod('monthly', start, isoDate(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)));
 }
 
@@ -274,16 +283,7 @@ function jstDayOf(iso: string): string {
   return isoDate(Date.parse(iso) + JST_OFFSET_MS);
 }
 
-interface SnapRow {
-  collected_at: string;
-  followers: number;
-  reach: number | null;
-  views: number | null;
-  follows_gained: number | null;
-  follows_lost: number | null;
-  accounts_engaged: number | null;
-  total_interactions: number | null;
-}
+type SnapRow = CounterRow & { followers: number };
 
 interface PostRow {
   id: number;
@@ -329,21 +329,25 @@ interface KpiComputation {
   hasSnapshots: boolean;
 }
 
-/** 期間内の snapshot から kpi(followers/delta と日次値の合計)を集計する。compare でも使い回す。 */
+/** 期間内の snapshot から kpi(followers/delta と日次カウンターの増分の合計)を集計する。compare でも使い回す。 */
 async function computeKpiForPeriod(
   db: D1Database,
   accountId: number,
   period: ReportPeriod
 ): Promise<KpiComputation> {
+  // カウンターの差を取るため、期間の少し前から読む(dailyCounters.ts)
+  const readFrom = new Date(Date.parse(period.utcFrom) - COUNTER_LOOKBACK_MS).toISOString();
   const { results: snaps } = await db
     .prepare(
       `SELECT collected_at, followers, reach, views, follows_gained, follows_lost, accounts_engaged, total_interactions
        FROM snapshots WHERE account_id = ? AND collected_at >= ? AND collected_at < ?
        ORDER BY collected_at ASC`
     )
-    .bind(accountId, period.utcFrom, period.utcTo)
+    .bind(accountId, readFrom, period.utcTo)
     .all<SnapRow>();
-  const snapList = snaps ?? [];
+  const rows = snaps ?? [];
+  const fromMs = Date.parse(period.utcFrom);
+  const snapList = rows.filter((r) => Date.parse(r.collected_at) >= fromMs);
 
   const baseline = await db
     .prepare(
@@ -352,33 +356,14 @@ async function computeKpiForPeriod(
     .bind(accountId, period.utcFrom)
     .first<{ followers: number }>();
 
-  // JST日ごとの最新値(昇順入力なので後勝ち)。スナップショットは1日複数あるため。
-  const byJstDay = new Map<string, SnapRow>();
-  for (const r of snapList) byJstDay.set(jstDayOf(r.collected_at), r);
-
-  const kpi: ReportKpi = {
-    followers: 0,
-    delta: 0,
-    reach: 0,
-    views: 0,
-    follows_gained: 0,
-    follows_lost: 0,
-    accounts_engaged: 0,
-    total_interactions: 0,
-  };
-  for (const r of byJstDay.values()) {
-    kpi.reach += r.reach ?? 0;
-    kpi.views += r.views ?? 0;
-    kpi.follows_gained += r.follows_gained ?? 0;
-    kpi.follows_lost += r.follows_lost ?? 0;
-    kpi.accounts_engaged += r.accounts_engaged ?? 0;
-    kpi.total_interactions += r.total_interactions ?? 0;
-  }
   const endFollowers =
     snapList.length > 0 ? snapList[snapList.length - 1].followers : baseline?.followers ?? 0;
   const baseFollowers = baseline?.followers ?? snapList[0]?.followers ?? endFollowers;
-  kpi.followers = endFollowers;
-  kpi.delta = endFollowers - baseFollowers;
+  const kpi: ReportKpi = {
+    followers: endFollowers,
+    delta: endFollowers - baseFollowers,
+    ...sumCounters(rows, period.utcFrom),
+  };
 
   return { kpi, hasSnapshots: snapList.length > 0 };
 }
@@ -388,6 +373,19 @@ function pctOf(cur: number, prev: number): number | null {
   return prev !== 0 ? (cur - prev) / prev : null;
 }
 
+/**
+ * 期間内に、日次カウンター(リーチ・ビュー)の入った snapshot が1件でもあるか。
+ * フォロワー数だけの行(PC からの手動取得など)しか無い日は、カウンターが全部 0 に見えるので数えない。
+ */
+async function hasInsightsIn(db: D1Database, accountId: number, period: ReportPeriod): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT 1 FROM snapshots WHERE account_id = ? AND collected_at >= ? AND collected_at < ?
+              AND (reach IS NOT NULL OR views IS NOT NULL) LIMIT 1`)
+    .bind(accountId, period.utcFrom, period.utcTo)
+    .first();
+  return row !== null;
+}
+
 /** 1 managed アカウント分の metrics_json を集計する。 */
 export async function buildReportMetrics(
   db: D1Database,
@@ -395,7 +393,7 @@ export async function buildReportMetrics(
   period: ReportPeriod,
   now: Date = new Date()
 ): Promise<ReportMetrics> {
-  // ---- KPI: 期間終値と増減、日次値(JST日ごとの最新スナップショット)の合計 ----
+  // ---- KPI: 期間終値と増減、日次カウンターの増分の合計 ----
   const { kpi } = await computeKpiForPeriod(db, account.id, period);
 
   // ---- v9 Phase B-1: 前期間比較。前期間に snapshot が1件も無ければ compare 全体を null ----
@@ -741,13 +739,10 @@ async function computeForecast(
 ): Promise<ReportForecast | null> {
   const toMs = Date.parse(period.utcTo);
   const from = new Date(toMs - 30 * DAY_MS).toISOString();
-  const { results } = await db
-    .prepare(
-      `SELECT collected_at, followers FROM snapshots
-       WHERE account_id = ? AND collected_at >= ? AND collected_at < ? ORDER BY collected_at ASC`
-    )
-    .bind(accountId, from, period.utcTo)
-    .all<{ collected_at: string; followers: number }>();
+  const { results } = await dayEndsStatement(db, 'snapshots', accountId, 's.collected_at, s.followers', 'jst', {
+    from,
+    before: period.utcTo,
+  }).all<{ collected_at: string; followers: number }>();
   const rows = results ?? [];
 
   // JST日ごとの終値(昇順入力なので後勝ち。Map は初出順=時系列順を保つ)。
@@ -798,6 +793,8 @@ export interface GenerateResult {
   /** 生成対象になった managed アカウントの id(regenerate のキャッシュパージ用)。 */
   account_ids: number[];
   saved: number;
+  /** 期間内にリーチ・ビューが1回も取れておらず、作らなかった件数。 */
+  skipped: number;
   llm_ok: number;
   llm_failed: number;
 }
@@ -829,6 +826,7 @@ function buildLlmSummary(metrics: ReportMetrics): unknown {
 
 /**
  * 指定期間のレポートを managed アカウントごとに集計・講評生成し reports へ UPSERT する。
+ * 期間内にリーチ・ビューの入った snapshot が1件も無いアカウントは作らない。
  * LLM 失敗(通信エラー/パース失敗)時は llm_json=null で metrics のみ保存する。
  */
 export async function generateReportsForPeriod(env: Env, period: ReportPeriod): Promise<GenerateResult> {
@@ -837,9 +835,18 @@ export async function generateReportsForPeriod(env: Env, period: ReportPeriod): 
   const provider = selectProvider(env);
 
   let saved = 0;
+  let skipped = 0;
   let llmOk = 0;
   let llmFailed = 0;
   for (const account of managed) {
+    // 収集が止まっていた(またはフォロワー数しか取れなかった)期間は作らない。作ると全指標が 0 になり、講評が
+    // 「活動が停滞している」と事実でないことを書く(2026-12-22 の日報で起きた)。
+    // 収集の停止そのものは鮮度点検の stale イベントで知らせる。
+    if (!(await hasInsightsIn(db, account.id, period))) {
+      console.warn(`report skipped: no insights (account=${account.handle}, ${period.kind} ${period.start})`);
+      skipped += 1;
+      continue;
+    }
     const metrics = await buildReportMetrics(db, account, period);
     let llm: LlmCommentary | null = null;
     try {
@@ -889,6 +896,7 @@ export async function generateReportsForPeriod(env: Env, period: ReportPeriod): 
     accounts: managed.length,
     account_ids: managed.map((a) => a.id),
     saved,
+    skipped,
     llm_ok: llmOk,
     llm_failed: llmFailed,
   };

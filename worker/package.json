@@ -1,25 +1,28 @@
 {
-  "name": "sns-follower-tracker-worker",
+  "name": "instagram-tracker-worker",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "dev": "node scripts/dev.mjs",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "db:migrate:local": "wrangler d1 migrations apply sns-follower-tracker --local",
-    "db:migrate:remote": "wrangler d1 migrations apply sns-follower-tracker --remote"
+    "test": "vitest run",
+    "test:e2e": "node scripts/dev.mjs --test",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
     "hono": "^4.6.14"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20241205.0",
+    "@cloudflare/workers-types": "^5.20261029.1",
     "typescript": "^5.7.2",
-    "wrangler": "^4.0.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
   },
   "allowScripts": {
-    "esbuild@0.28.1": true,
-    "workerd@1.20260701.1": true
+    "esbuild@0.28.2": true,
+    "workerd@1.20261203.1": true
   }
 }

@@ -12,10 +12,19 @@ import httpx
 
 
 class WorkersClient:
-    def __init__(self, base_url: str, ingest_secret: str, timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        ingest_secret: str,
+        timeout: float = 15.0,
+        ingest_timeout: float = 60.0,
+    ) -> None:
         self._base_url = base_url.rstrip("/")
         self._headers = {"Authorization": f"Bearer {ingest_secret}"}
         self._timeout = timeout
+        # /ingest は投稿ごとに D1 へ書くので時間がかかる。短いと worker 側は書き終えたのに
+        # こちらは失敗扱いにして再送し、収集記録が二重になる。
+        self._ingest_timeout = ingest_timeout
 
     async def get_accounts(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=self._timeout) as http:
@@ -32,7 +41,7 @@ class WorkersClient:
             return response.json()["settings"]
 
     async def post_ingest(self, payload: dict[str, Any]) -> httpx.Response:
-        async with httpx.AsyncClient(timeout=self._timeout) as http:
+        async with httpx.AsyncClient(timeout=self._ingest_timeout) as http:
             response = await http.post(
                 f"{self._base_url}/ingest", headers=self._headers, json=payload
             )

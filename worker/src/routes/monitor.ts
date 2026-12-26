@@ -25,8 +25,8 @@ monitor.get('/', async (c) => {
     if (Number.isInteger(n) && accounts.some((a) => a.id === n)) defaultAccountId = n;
   }
   if (defaultAccountId === null) {
-    const fj = accounts.find((a) => a.handle === DEFAULT_HANDLE);
-    defaultAccountId = fj ? fj.id : accounts[0].id;
+    const preferred = accounts.find((a) => a.handle === DEFAULT_HANDLE);
+    defaultAccountId = preferred ? preferred.id : accounts[0].id;
   }
 
   const rotate = c.req.query('rotate') === '1';

@@ -11,9 +11,6 @@ import {
   type ReportKind,
 } from './lib/reports';
 
-/** レポート生成 cron(= JST 7:00)。wrangler.jsonc の triggers.crons と一致させること。 */
-export const REPORT_CRON = '0 22 * * *';
-
 /**
  * docs/insights-reports-plan.md §4: 毎朝 JST 7:00 に前日分の日報を生成する。
  * JST で月曜なら前週分の週報、JST で1日なら前月分の月報も併せて生成する。
@@ -52,7 +49,7 @@ export async function runReportGeneration(env: Env, now: Date = new Date()): Pro
 }
 
 /**
- * 計画書 §5.7: 鮮度点検。active アカウントごとに最新の run を確認し、
+ * 計画書 §5.7: 鮮度点検。active アカウントごとに最新の**成功** run を確認し、
  * freshness_hours(settings)を超過していれば events(type='stale') を記録する。
  * 同じ run が原因で毎日重複発火しないよう、直近の run 以降にすでに
  * stale イベントがあれば再送しない。
@@ -73,11 +70,15 @@ export async function runFreshnessCheck(env: Env): Promise<FreshnessResult> {
 
   for (const account of accounts) {
     const latestRun = await db
-      .prepare(`SELECT ran_at FROM collection_runs WHERE account_id = ? ORDER BY ran_at DESC LIMIT 1`)
+      // 失敗 run も数えると、全滅が続いていても(失敗 run が定期的に記録されるため)
+      // 鮮度切れにならない。計画書どおり成功 run だけを見る。
+      .prepare(
+        `SELECT ran_at FROM collection_runs WHERE account_id = ? AND status = 'ok' ORDER BY ran_at DESC LIMIT 1`
+      )
       .bind(account.id)
       .first<{ ran_at: string }>();
 
-    // 一度も収集run記録がないアカウントは対象外(既知の制限。レポート参照)
+    // 一度も成功していないアカウントは対象外(追加直後など。失敗は collect_fail で見える)
     if (!latestRun) continue;
 
     const ranAtMs = Date.parse(latestRun.ran_at);
@@ -88,7 +89,7 @@ export async function runFreshnessCheck(env: Env): Promise<FreshnessResult> {
 
     const existingStale = await db
       .prepare(
-        `SELECT id FROM events WHERE account_id = ? AND type = 'stale' AND created_at > ? LIMIT 1`
+        `SELECT id FROM events WHERE account_id = ? AND type = 'stale' AND created_at > datetime(?) LIMIT 1`
       )
       .bind(account.id, latestRun.ran_at)
       .first();

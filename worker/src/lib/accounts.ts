@@ -45,6 +45,18 @@ export interface CreateAccountInput {
   managed?: boolean;
 }
 
+/** handle の正規化。前後の空白と先頭の '@' を落とす('@example_account' でも登録できるように)。 */
+export function normalizeHandle(handle: string): string {
+  return handle.trim().replace(/^@+/, '').trim();
+}
+
+/** 表示名の正規化。文字列以外・空文字は null(D1 に object 等を bind して 500 にしない)。 */
+export function normalizeDisplayName(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim().slice(0, 100);
+  return t === '' ? null : t;
+}
+
 export async function createAccount(db: D1Database, input: CreateAccountInput): Promise<number> {
   const active = input.active === false ? 0 : 1;
   const managed = input.managed ? 1 : 0;
@@ -52,7 +64,7 @@ export async function createAccount(db: D1Database, input: CreateAccountInput): 
     .prepare(
       `INSERT INTO accounts (platform_id, handle, display_name, active, managed) VALUES (?, ?, ?, ?, ?)`
     )
-    .bind(input.platform_id, input.handle, input.display_name ?? null, active, managed)
+    .bind(input.platform_id, normalizeHandle(input.handle), normalizeDisplayName(input.display_name), active, managed)
     .run();
   return Number(res.meta.last_row_id);
 }
@@ -81,11 +93,11 @@ export async function updateAccount(
   }
   if (patch.display_name !== undefined) {
     fields.push('display_name = ?');
-    values.push(patch.display_name);
+    values.push(normalizeDisplayName(patch.display_name));
   }
   if (patch.handle !== undefined) {
     fields.push('handle = ?');
-    values.push(patch.handle);
+    values.push(normalizeHandle(patch.handle));
   }
   if (fields.length === 0) {
     return db.prepare(`SELECT * FROM accounts WHERE id = ?`).bind(id).first<AccountRow>();
@@ -97,7 +109,9 @@ export async function updateAccount(
 
 /**
  * アカウントと、それに紐づく全時系列(snapshots / posts / post_snapshots /
- * collection_runs / events)を削除する。FK 制約を張っていないので手動で子から消す。
+ * collection_runs / events / audience_stats / reports)を削除する。
+ * D1 は外部キーを強制するので、子から順に消す(audience_stats / reports を
+ * 消し忘れると managed アカウントの削除が FOREIGN KEY 違反で失敗していた)。
  */
 export async function deleteAccount(db: D1Database, id: number): Promise<boolean> {
   const exists = await db.prepare(`SELECT id FROM accounts WHERE id = ?`).bind(id).first();
@@ -110,6 +124,8 @@ export async function deleteAccount(db: D1Database, id: number): Promise<boolean
     db.prepare(`DELETE FROM snapshots WHERE account_id = ?`).bind(id),
     db.prepare(`DELETE FROM collection_runs WHERE account_id = ?`).bind(id),
     db.prepare(`DELETE FROM events WHERE account_id = ?`).bind(id),
+    db.prepare(`DELETE FROM audience_stats WHERE account_id = ?`).bind(id),
+    db.prepare(`DELETE FROM reports WHERE account_id = ?`).bind(id),
     db.prepare(`DELETE FROM accounts WHERE id = ?`).bind(id),
   ]);
   return true;

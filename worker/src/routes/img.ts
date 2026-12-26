@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Env } from '../types';
-import { cacheResponse } from '../lib/cache';
+import { cacheImage } from '../lib/cache';
 
 /**
  * 投稿サムネイルのプロキシ。posts.thumbnail_url(署名付き fbcdn URL)を
@@ -14,10 +14,7 @@ const img = new Hono<{ Bindings: Env }>();
 // URL 失効からの復旧を待てるよう短TTL(3600s)。TTL はレスポンス確定後に判定する。
 img.use(
   '*',
-  cacheResponse(
-    (c) => ((c.res.headers.get('content-type') ?? '').startsWith('image/svg') ? 3600 : 604800),
-    { browserCacheable: true } // 画像は不変・全読者共通なのでブラウザにもキャッシュを許可
-  )
+  cacheImage((c) => ((c.res.headers.get('content-type') ?? '').startsWith('image/svg') ? 3600 : 604800))
 );
 
 const PLACEHOLDER = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
@@ -59,7 +56,8 @@ img.get('/:post_id', async (c) => {
     });
     if (!upstream.ok) return placeholder();
     const contentType = upstream.headers.get('content-type') || 'image/jpeg';
-    if (!contentType.startsWith('image/')) return placeholder();
+    // SVG は開くとスクリプトが動く。設定の cookie が届く場所なので、写真の形だけ通す
+    if (!/^image\/(?!svg)/i.test(contentType)) return placeholder();
 
     return new Response(upstream.body, {
       headers: {

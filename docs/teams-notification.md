@@ -49,7 +49,7 @@ Worker が送る JSON(1アカウントにつき1リクエスト):
   "summary": "AIによる総評テキスト(講評生成失敗時は空文字)",
   "factors": ["要因1", "要因2"],
   "actions": ["提案1", "提案2"],
-  "report_url": "https://sns-follower-tracker.<your-subdomain>.workers.dev/ui/report?kind=daily&period=2026-07-16"
+  "report_url": "https://instagram-tracker.<your-subdomain>.workers.dev/ui/report?kind=daily&period=2026-07-16"
 }
 ```
 

@@ -8,12 +8,17 @@ Cloudflare secret のパスワードで保護する。**将来 Google OAuth へ�
 - secret `SETTINGS_PASSWORD` が**未設定なら従来どおり全開放**(オプトイン)
 - 設定ビューを開くと `GET /ui/auth/status` で認証状態を確認し、未認証ならパスワード入力を表示
 - `POST /ui/auth/login` でパスワード照合(定数時間比較)。成功すると
-  HMAC-SHA256 署名付きセッション cookie(`fjsc_settings_auth`、30日、HttpOnly/Secure/SameSite=Lax)を発行
+  HMAC-SHA256 署名付きセッション cookie(`tracker_settings_auth`、30日、HttpOnly/Secure/SameSite=Lax)を発行
 - 書込系エンドポイントは cookie 検証必須:
   - `PUT /ui/app-settings`
   - `POST/PATCH/DELETE /ui/accounts`
   - (イベント既読化・閲覧系は対象外)
 - cookie 失効後に保存しようとすると 401 → UI が自動でロック画面に戻る
+- 総当たり対策(2026-12-08): 同じ IP(`CF-Connecting-IP`)からの失敗が15分に10回を超えると
+  `429`。失敗は D1 の `login_attempts` に記録し、1日より古い記録は失敗のたびに消す。成功するとその IP の記録を消す
+- CSRF 対策(2026-12-08): `/ui/*` への POST/PUT/PATCH/DELETE は `Origin` が自分のオリジンと
+  一致するときだけ受け付ける(`worker/src/index.ts`)。workers.dev の同じサブドメイン配下の
+  別 Worker は「同一サイト」扱いで SameSite=Lax の cookie が付いてしまうため
 
 collector や外部 API(`/ingest`, `/api/*`)は従来どおり Bearer 認証で、この仕組みの影響を受けない。
 

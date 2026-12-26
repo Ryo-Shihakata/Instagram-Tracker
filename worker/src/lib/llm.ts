@@ -138,8 +138,8 @@ export async function generateCommentary(
   };
 }
 
-/** テキスト中の最初の '{' から最後の '}' までを JSON として試しにパースする。 */
-function extractFirstJsonObject(text: string): Record<string, unknown> | null {
+/** テキスト中の最初の '{' から最後の '}' までを JSON として試しにパースする(themes.ts と共用)。 */
+export function extractFirstJsonObject(text: string): Record<string, unknown> | null {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;

@@ -9,10 +9,10 @@
 import type { AccountRow } from './accounts';
 import { getNumberSetting, type SettingsMap } from './settings';
 import { emitEvent } from './events';
+import { dayEndsStatement } from './dayEnds';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-const JST_OFFSET_MS = 9 * HOUR_MS;
 
 // ---- 純関数(統計)----
 
@@ -82,24 +82,8 @@ export async function fetchDailyDeltas(
   const beforeMs = Date.parse(before);
   if (!Number.isFinite(beforeMs)) return [];
   const from = new Date(beforeMs - days * DAY_MS).toISOString();
-  const { results } = await db
-    .prepare(
-      `SELECT collected_at, followers FROM snapshots
-       WHERE account_id = ? AND collected_at >= ? AND collected_at < ?
-       ORDER BY collected_at ASC`
-    )
-    .bind(accountId, from, before)
-    .all<{ collected_at: string; followers: number }>();
-
-  // JST日ごとの終値(昇順入力で後勝ち)→ 隣接差分
-  const byDay = new Map<string, number>();
-  for (const r of results ?? []) {
-    byDay.set(
-      new Date(Date.parse(r.collected_at) + JST_OFFSET_MS).toISOString().slice(0, 10),
-      r.followers
-    );
-  }
-  const ends = [...byDay.values()];
+  const { results } = await dayEndsStatement(db, 'snapshots', accountId, 's.followers', 'jst', { from, before }).all<{ followers: number }>();
+  const ends = (results ?? []).map((r) => r.followers);
   const deltas: number[] = [];
   for (let i = 1; i < ends.length; i++) deltas.push(ends[i] - ends[i - 1]);
   return deltas;

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
   sent INTEGER NOT NULL DEFAULT 0);
+-- sent: 0=未送信 / 1=送信済み / 2=worker が恒久的に拒否 (400 等。再送しても通らない)
 CREATE TABLE IF NOT EXISTS token_state (
   handle TEXT PRIMARY KEY,
   seed_token TEXT NOT NULL,
@@ -58,12 +59,22 @@ class LocalStore:
         self._db_path = Path(db_path)
         if str(self._db_path) != ":memory:":
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self._db_path))
+        # 毎時の graph-only と1日3回の全件収集が同時に走ることがあるので、
+        # ロック待ちで即失敗しないよう待ち時間を長めにとる (既定は5秒)。
+        self._conn = sqlite3.connect(str(self._db_path), timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
+    @property
+    def db_path(self) -> Path:
+        return self._db_path
+
     def _init_schema(self) -> None:
         self._conn.executescript(SCHEMA_SQL)
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(outbox)")}
+        if "last_error" not in columns:
+            # 拒否された理由を残す (後から足した列。既存 DB はここで追加する)
+            self._conn.execute("ALTER TABLE outbox ADD COLUMN last_error TEXT")
         self._conn.commit()
 
     def close(self) -> None:
@@ -143,6 +154,17 @@ class LocalStore:
         placeholders = ",".join("?" for _ in ids)
         self._conn.execute(
             f"UPDATE outbox SET sent = 1 WHERE id IN ({placeholders})", ids
+        )
+        self._conn.commit()
+
+    def mark_outbox_rejected(self, outbox_id: int, reason: str) -> None:
+        """worker が恒久的に受け付けない送信 (400 等) を退ける。
+
+        未送信のまま残すと、先頭で毎回失敗して後ろの送信がすべて止まる。
+        行は消さずに sent=2 と理由を残す (resync 用の履歴としては使える)。
+        """
+        self._conn.execute(
+            "UPDATE outbox SET sent = 2, last_error = ? WHERE id = ?", (reason, outbox_id)
         )
         self._conn.commit()
 

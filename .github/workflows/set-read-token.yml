@@ -1,7 +1,7 @@
 name: Set READ_API_TOKEN
 
 # 読み取り用トークン（READ_API_TOKEN）を入れ替える。値は GitHub の secret READ_API_TOKEN_NEW に入れてから手動で実行する。
-# Cloudflare の secret は後から読み出せないため、作り直すときはこの流れで入れる（Telos 側は TRACKER_TOKEN に同じ値）
+# Cloudflare の secret は後から読み出せないため、作り直すときはこの流れで入れる（読み取る側のアプリにも同じ値を入れる）
 on:
   workflow_dispatch: {}
 

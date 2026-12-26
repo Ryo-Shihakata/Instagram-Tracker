@@ -116,7 +116,7 @@ CREATE TABLE reports (
 ## §5 UI(/ui/report)
 
 - 日付・週・月ピッカーと kind タブ。構成(上から):
-  1. ヘッダ(SCTracker ロゴ・対象期間・アカウント名)
+  1. ヘッダ(Instagram-Tracker ロゴ・対象期間・アカウント名)
   2. KPI行(フォロワー・増減・リーチ・ビュー・新規フォロー数)
   3. **総評**(LLM summary)
   4. フォロワー増減の内訳と投稿別寄与ランキング(横棒)
@@ -130,18 +130,17 @@ CREATE TABLE reports (
 
 ## §5.5 Workers Cache(Cache API)
 
-読み取り系エンドポイントに `caches.default` を組み込み、D1クエリ回数と応答時間を削減する。
+読み取り系エンドポイントに `caches.default` を組み込み、D1 の読み取り行数と応答時間を減らす。
+2026-12-25 に作り直した（前は `/api` だけ、300 秒の期限つき）。
 
-| 対象 | TTL | 方針 |
+| 対象 | 期限 | 方針 |
 |------|-----|------|
-| `GET /api/reports/:kind/:date` | 過去期間=86400s / 当日分=300s | 生成済みレポートは実質不変。`regenerate` 時は `cache.delete()` で明示パージ |
-| `GET /api/overview` `/api/series/*` 等の集計API | 300s | 収集は毎時なので5分で十分新鮮 |
-| `GET /img/:post_id`(サムネプロキシ) | 604800s(7日) | 失効時プレースホルダは短TTL(3600s) |
-| `/ui/*` 静的HTML | キャッシュしない | 認証・更新頻度の観点でそのまま |
+| 読み取り（`/api/*`・`/ui/*`） | データが変わるまで（最長 1 時間） | 鍵に「データの版」（`settings` の `data_version`）を入れる。2 つの入口は同じ置き場を分け合う。`from` / `to` は時間単位に丸める |
+| `GET /img/:post_id`（サムネ） | 7 日 | 失効時のプレースホルダは 1 時間 |
+| 設定・ログインの状態・画面の HTML | 覚えない | 画面に埋め込むアカウントとイベントの一覧だけは覚える |
 
-- キャッシュキーは URL ベース。認証付きAPIは **認証検証を通過した後に** キャッシュ参照/保存する(`Authorization` ヘッダをキーに含めない。トークンは全読者共通のため衝突リスクなし)
-- レスポンスに `X-Cache: HIT|MISS` を付与しデバッグ可能にする
-- `/ingest` 書込後のパージは行わない(TTL 300s の自然失効で十分。パージ対象URLの列挙が複雑になるため)
+- **認証を通った後に** 見る・置く。利用者への応答は `private, no-store`
+- 応答に `X-Cache: HIT|MISS` を付ける
 
 ## §6 実装フェーズ
 
@@ -159,6 +158,8 @@ CREATE TABLE reports (
    - ✅ リールの `shares` / `total_interactions` / `ig_reels_avg_watch_time` / `ig_reels_video_view_total_time`
    - ❌ リールの `follows` / `profile_visits` は非対応(APIがエラーを返すことを確認)→ media type でメトリクスセット分岐
    - ✅ アカウント `accounts_engaged` / `total_interactions`(period=day, total_value)
+   - ⚠ `period=day` の値は**太平洋時間の1日の累計**で、JST 16:00/17:00 に 0 へ戻る。JST 日へは直前との差を足して割り当てる(`worker/src/lib/dailyCounters.ts`。2026-12-23 修正。それまでの日報は JST 0:00〜17:00 の分が落ちている)
+   - ⚠ `follows_and_unfollows` の `follow_type` は `FOLLOWER` / `NON_FOLLOWER`(解除) / `UNKNOWN`。値は前日分が JST 1:00〜3:00 ごろにまとめて反映される。2026-12-23 より前に保存した `follows_gained` は「新規 + 解除」、`follows_lost` は常に 0
    - △ `follows_and_unfollows` は0件の日は `total_value.breakdowns[].results` が欠落 → 0として防御的パース
    - ✅ `follower_demographics`(breakdown=age で構造確認)
    - △ `online_followers` は values が空 `{}`(データ蓄積待ちの可能性)→ 防御的パース、空なら UI 非表示、P4 で再評価

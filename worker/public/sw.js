@@ -1,5 +1,5 @@
-/* SCTracker service worker — PWA offline shell + runtime caching. */
-const VERSION = 'fjsc-v2';
+/* Instagram-Tracker service worker — PWA offline shell + runtime caching. */
+const VERSION = 'instagram-tracker-v1';
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 
@@ -63,8 +63,10 @@ self.addEventListener('fetch', (event) => {
       caches.match(req).then((cached) =>
         cached ||
         fetch(req).then((res) => {
-          const copy = res.clone();
-          caches.open(RUNTIME).then((c) => c.put(req, copy));
+          if (res.ok || res.type === 'opaque') {
+            const copy = res.clone();
+            caches.open(RUNTIME).then((c) => c.put(req, copy));
+          }
           return res;
         })
       )
@@ -75,8 +77,11 @@ self.addEventListener('fetch', (event) => {
   // ナビゲーション/HTML: ネットワーク優先、失敗時キャッシュ。
   event.respondWith(
     fetch(req).then((res) => {
-      const copy = res.clone();
-      caches.open(SHELL).then((c) => c.put(req, copy));
+      // エラーページ(5xx 等)を骨格として握り続けないよう、成功した応答だけ保存する
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(SHELL).then((c) => c.put(req, copy));
+      }
       return res;
     }).catch(() => caches.match(req).then((m) => m || caches.match('/')))
   );

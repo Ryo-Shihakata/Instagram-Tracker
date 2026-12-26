@@ -5,7 +5,7 @@
  * LLM 失敗・パース失敗時は何も更新しない(翌日以降の cron 実行で再試行される)。
  */
 import type { Env } from '../types';
-import { selectProvider } from './llm';
+import { selectProvider, extractFirstJsonObject } from './llm';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TARGETS = 20;
@@ -28,22 +28,6 @@ interface TargetPost {
 export interface ClassifyThemesResult {
   targeted: number;
   updated: number;
-}
-
-/** テキスト中の最初の '{' から最後の '}' までを JSON として試しにパースする(llm.ts と同じ流儀)。 */
-function extractFirstJsonObject(text: string): Record<string, unknown> | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const value: unknown = JSON.parse(text.slice(start, end + 1));
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      return value as Record<string, unknown>;
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 function normalizeTheme(v: unknown): ThemeCandidate {

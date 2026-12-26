@@ -37,7 +37,7 @@ export function renderMonitorHtml(opts: MonitorHtmlOptions): string {
   return `<!doctype html>
 <html lang="ja">
 <head>
-${headMeta('モニター — SCTracker', { themeColor: '#0d0d0d' })}
+${headMeta('モニター — Instagram-Tracker', { themeColor: '#0d0d0d' })}
 <style>
 ${CSS}
 </style>

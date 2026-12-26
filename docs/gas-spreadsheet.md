@@ -1,6 +1,6 @@
 # GAS × スプレッドシート連携（日次エクスポート）
 
-SCTracker の worker が持つ日次データを、Google Apps Script（GAS）で
+Instagram-Tracker の worker が持つ日次データを、Google Apps Script（GAS）で
 スプレッドシートに定期出力する手順。時系列で
 「日付 / フォロー数 / フォロワー数 / 増減 / 投稿数 / 増減 /
 リーチ数 / 増減 / 前日比 / ビュー数 / 増減 / 前日比」の12列を出力する。
@@ -26,10 +26,10 @@ SCTracker の worker が持つ日次データを、Google Apps Script（GAS）�
 1. 出力先の Google スプレッドシートを開く → **拡張機能 → Apps Script**。
 2. 下の `コード.gs` を貼り付ける。
 3. **プロジェクトの設定 → スクリプト プロパティ** に次を追加:
-   - `WORKER_BASE` = `https://sns-follower-tracker.<your-subdomain>.workers.dev`
+   - `WORKER_BASE` = `https://instagram-tracker.<your-subdomain>.workers.dev`
    - `READ_API_TOKEN` = worker の READ_API_TOKEN（`npx wrangler secret list` で存在確認。値は発行時のもの）
 4. スクリプト内 `ACCOUNTS` を出力したいアカウントに合わせて編集（`id` とタブ名 `sheet`）。
-5. 関数 `syncSC` を一度手動実行し、初回だけ承認（外部URL fetch の許可）を通す。
+5. 関数 `syncTracker` を一度手動実行し、初回だけ承認（外部URL fetch の許可）を通す。
 6. 関数 `installDailyTrigger` を一度実行すると、毎日自動更新のトリガーが入る。
 
 > セキュリティ: `READ_API_TOKEN` はスクリプト プロパティに置き、コードに直書きしない。
@@ -42,7 +42,7 @@ SCTracker の worker が持つ日次データを、Google Apps Script（GAS）�
 // 出力したいアカウント。id はダッシュボードの「設定」の ID 列、sheet はタブ名。
 var ACCOUNTS = [
   { id: 1, sheet: 'example_account' },
-  // { id: 2, sheet: 'fukuoka_jyoto' },
+  // { id: 2, sheet: 'example_account_c' },
 ];
 // 取得期間（日数）。0 または未指定なら全期間。
 var DAYS = 400;
@@ -89,7 +89,7 @@ function _writeSheet(sheetName, data) {
 }
 
 // 全アカウントを更新（トリガーからも手動でもこれを呼ぶ）。
-function syncSC() {
+function syncTracker() {
   ACCOUNTS.forEach(function (a) {
     var data = _fetchDaily(a.id);
     _writeSheet(a.sheet, data);
@@ -99,15 +99,15 @@ function syncSC() {
 // 毎日自動更新のトリガーを1本だけ設定する（重複作成を防ぐ）。
 function installDailyTrigger() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'syncSC') ScriptApp.deleteTrigger(t);
+    if (t.getHandlerFunction() === 'syncTracker') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('syncSC').timeBased().everyDays(1).atHour(9).create();
+  ScriptApp.newTrigger('syncTracker').timeBased().everyDays(1).atHour(9).create();
 }
 ```
 
 ## 動作確認
 
-- `syncSC` 実行後、各タブに12列＋日次行が入る。
+- `syncTracker` 実行後、各タブに12列＋日次行が入る。
 - リーチ以降が空欄なら、そのアカウントは Graph API 未連携（web 取得のみ）。想定どおり。
 - 増減・前日比は前日データが2日以上たまってから埋まる（初日は空欄）。
 
