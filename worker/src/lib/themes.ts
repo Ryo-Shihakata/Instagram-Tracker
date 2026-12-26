@@ -1,5 +1,5 @@
 /**
- * docs/insights-v9-plan.md Phase B-2: 投稿テーマの LLM 一括分類。
+ * 投稿テーマの LLM 一括分類。
  * cron の runReportGeneration からレポート生成前に managed アカウントごとに呼ばれる。
  * theme IS NULL かつ直近90日の投稿を最大20件取り、固定候補へ分類して posts.theme を UPDATE する。
  * LLM 失敗・パース失敗時は何も更新しない(翌日以降の cron 実行で再試行される)。

@@ -139,9 +139,7 @@ ${CSS}
     <section class="view hidden" id="view-audience">
       <section class="card placeholder" id="audience-placeholder">
         <h2>オーディエンス(性別・年齢)</h2>
-        <p class="ph-lead">性別・年齢の属性サマリーは公開データでは取得できません。</p>
-        <p class="ph-sub">管理アカウント(example_account)で Instagram Graph API を連携後に有効化されます。</p>
-        <div class="ph-box">Graph API 連携後に有効化</div>
+        <p class="ph-lead">Instagram Graph API に接続したアカウントのみ表示できます。</p>
       </section>
       <div id="audience-content" class="hidden">
         <p class="hint" id="audience-collected"></p>
@@ -162,7 +160,7 @@ ${CSS}
         <section class="card chart-card">
           <div class="card-head"><h2>アクティブな時間帯</h2></div>
           <div class="chart-host" id="chart-audience-hours"></div>
-          <p class="ph-sub" id="audience-hours-note" hidden>Instagramからまだ提供されていません。</p>
+          <p class="ph-sub" id="audience-hours-note" hidden>データがありません</p>
         </section>
       </div>
     </section>
@@ -697,14 +695,14 @@ const JS = `
   // ---- 投稿別分析 ----
   // 指標の定義。tip は列見出しの title(用語の意味をホバーで出す)。
   var PM = {
-    views: { label: 'ビュー', tip: '表示された回数。同じ人が何度見ても数える' },
-    reach: { label: 'リーチ', tip: '見た人の数' },
+    views: { label: 'ビュー', tip: '表示された回数。同じ人の複数回の閲覧も含む' },
+    reach: { label: 'リーチ', tip: '閲覧した人数' },
     likes: { label: 'いいね' },
     comments: { label: 'コメント' },
     saved: { label: '保存' },
     shares: { label: 'シェア' },
-    follows: { label: 'フォロー', tip: 'この投稿を見てフォローした人' },
-    profile_visits: { label: 'プロフ訪問', tip: 'この投稿からプロフィールを見た人' },
+    follows: { label: 'フォロー', tip: 'この投稿からフォローした人数' },
+    profile_visits: { label: 'プロフ訪問', tip: 'この投稿からプロフィールを表示した人数' },
     total_interactions: { label: '反応合計', tip: 'いいね・コメント・保存・シェアの合計' },
     avg_watch_time_ms: { label: '平均視聴', kind: 'sec' },
     total_watch_time_ms: { label: '合計視聴', kind: 'dur' }
@@ -785,7 +783,7 @@ const JS = `
 
   function renderPosts() {
     var host = el('posts-table');
-    if (isAll()) { host.innerHTML = '<p class="loading">アカウントを選ぶと投稿を表示します</p>'; el('posts-median').innerHTML = ''; return; }
+    if (isAll()) { host.innerHTML = '<p class="loading">アカウントを選択すると投稿を表示します</p>'; el('posts-median').innerHTML = ''; return; }
     if (postsState.accountId === state.accountId && postsState.list.length) { drawPostsTable(); return; }
     host.innerHTML = '<div class="loading">読込中...</div>'; el('posts-median').innerHTML = '';
     var reqId = state.accountId;

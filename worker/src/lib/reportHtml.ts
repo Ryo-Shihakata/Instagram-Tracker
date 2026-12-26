@@ -5,7 +5,7 @@ import { KUMO_TOKENS, KUMO_BASE, headMeta, SW_REGISTER, logoImg } from './theme'
  *
  * - データは同一オリジンの /ui/reports(一覧)と /ui/reports/:kind/:period_start(本文)から
  *   取得する。既存 /ui ページと同じく Cloudflare Access 配下・Bearer 非埋込の前提。
- * - 想定読者は生徒会メンバー(非専門家)。指標名には平易な日本語ラベルを添え、
+ * - 想定読者はアカウントを運用するメンバー(非専門家)。指標名には平易な日本語ラベルを添え、
  *   末尾に用語説明の脚注を置く。
  * - ブラウザの「PDFに保存」でそのまま A4 縦の報告資料になるよう @media print を持つ
  *   (操作UIを隠し、常にライト配色、カード/表の泣き別れ防止、印刷ヘッダに期間+アカウント名)。
@@ -71,40 +71,40 @@ ${CSS}
 
     <!-- ②-c トレンド(週報・月報のみ。trend が null なら非表示) -->
     <section class="card avoid-break" id="sec-trend" hidden>
-      <div class="card-head"><h2>フォロワーの推移(直近12期間)</h2><span class="hint">上: フォロワー数(折れ線) / 下: 期間ごとの純増減(棒)</span></div>
+      <div class="card-head"><h2>フォロワーの推移(直近12期間)</h2></div>
       <div class="chart-host" id="chart-trend-line"></div>
       <div class="chart-host" id="chart-trend-bar"></div>
     </section>
 
     <!-- ③ 総評(LLM。null時は非表示) -->
     <section class="card avoid-break" id="sec-summary" hidden>
-      <div class="card-head"><h2>総評</h2><span class="hint">AIによる講評(数値は集計値に基づきます)</span></div>
+      <div class="card-head"><h2>総評(AI)</h2></div>
       <p class="summary-text" id="summary-text"></p>
     </section>
 
     <!-- ④ フォロワー増減の投稿別寄与 -->
     <section class="card avoid-break" id="sec-contrib" hidden>
-      <div class="card-head"><h2>フォロワー増加のきっかけ(投稿別)</h2><span class="hint">増えたフォローがどの投稿がきっかけだったかの内訳(目安)</span></div>
+      <div class="card-head"><h2>フォロワー増加のきっかけ(投稿別)</h2></div>
       <div class="chart-host" id="chart-contrib"></div>
-      <p class="chart-note" id="contrib-note" hidden>「その他」は、この期間の新規フォロー数から各投稿由来のフォローを引いた概算です。投稿別のフォローとアカウント全体のフォロー数はInstagramの集計方法が異なるため、内訳はおおよその目安です。</p>
+      <p class="chart-note" id="contrib-note" hidden>投稿別とアカウント全体では Instagram の数え方が違うため、内訳は目安です。</p>
     </section>
 
     <!-- ⑤ 投稿パフォーマンス表 -->
     <section class="card avoid-break" id="sec-posts" hidden>
-      <div class="card-head"><h2>投稿パフォーマンス</h2><span class="hint" id="posts-hint">この期間の投稿の反応まとめ</span></div>
+      <div class="card-head"><h2>投稿パフォーマンス</h2><span class="hint" id="posts-hint"></span></div>
       <div class="table-wrap"><table id="posts-table" class="posts-table"></table></div>
     </section>
 
     <!-- ⑥ 推奨投稿時間帯(週報・月報のみ / データ空なら非表示) -->
     <section class="card avoid-break" id="sec-heatmap" hidden>
-      <div class="card-head"><h2>おすすめの投稿時間帯</h2><span class="hint">曜日別・時間帯別の平均リーチから計算した目安(色が濃いほどおすすめ)</span></div>
+      <div class="card-head"><h2>おすすめの投稿時間帯</h2></div>
       <div class="chart-host" id="chart-heatmap"></div>
       <p class="heatmap-reco" id="heatmap-reco"></p>
     </section>
 
     <!-- ⑥-b コンテンツ別パフォーマンス(週報・月報のみ) -->
     <section class="card avoid-break" id="sec-content" hidden>
-      <div class="card-head"><h2>コンテンツ別パフォーマンス</h2><span class="hint">平均リーチ・平均フォロー増・件数</span></div>
+      <div class="card-head"><h2>コンテンツ別パフォーマンス</h2></div>
       <div class="content-tables">
         <div><h3>テーマ別</h3><div class="table-wrap"><table id="content-theme-table"></table></div></div>
         <div><h3>ハッシュタグ別</h3><div class="table-wrap"><table id="content-hashtag-table"></table></div></div>
@@ -127,7 +127,7 @@ ${CSS}
       <div class="card-head"><h2>要因と次のアクション</h2><span class="hint" id="llm-meta"></span></div>
       <div class="llm-cols">
         <div>
-          <h3>伸びた・落ちた要因</h3>
+          <h3>増加・減少の要因</h3>
           <ul id="llm-factors" class="llm-list"></ul>
         </div>
         <div>
@@ -139,7 +139,7 @@ ${CSS}
 
     <!-- ⑧ 他アカウント増減サマリ(参考情報なので末尾・2列表示。印刷で溢れる場合はここから2ページ目へ) -->
     <section class="card avoid-break" id="sec-others" hidden>
-      <div class="card-head"><h2>ほかのアカウントの増減</h2><span class="hint">参考: 同期間のフォロワー数と増減</span></div>
+      <div class="card-head"><h2>他のアカウントの増減</h2></div>
       <div class="others-grid">
         <div class="table-wrap"><table id="others-table-a"></table></div>
         <div class="table-wrap"><table id="others-table-b"></table></div>
@@ -148,18 +148,18 @@ ${CSS}
 
     <!-- ⑨ 脚注(用語説明) -->
     <section class="card footnotes avoid-break" id="sec-notes">
-      <div class="card-head"><h2>ことばの説明</h2></div>
+      <div class="card-head"><h2>用語の説明</h2></div>
       <dl class="note-list">
-        <div><dt>リーチ</dt><dd>投稿を見た「人数」。同じ人が何回見ても1人と数えます。</dd></div>
-        <div><dt>ビュー</dt><dd>投稿が表示・再生された「回数」。同じ人が2回見れば2回です。</dd></div>
-        <div><dt>いいね率 / 保存率</dt><dd>いいね(保存)の数 ÷ リーチ。見た人のうち何%が反応したかの割合です。</dd></div>
-        <div><dt>フォロー(この期間)</dt><dd>その投稿がきっかけで、この期間内に新しくフォローしてくれた人数です。</dd></div>
-        <div><dt>平均比</dt><dd>直近30日の投稿の標準的な成績(中央値)と比べて何倍伸びたか。1.0倍=いつも通りです。</dd></div>
-        <div><dt>初速</dt><dd>投稿してから1〜48時間でリーチがどれだけ伸びたか。早く伸びる投稿ほど多くの人に届きやすいです。</dd></div>
-        <div><dt>おすすめの投稿時間帯</dt><dd>曜日別・時間帯別の平均リーチをかけ合わせて計算した目安です。</dd></div>
-        <div><dt>前期間比</dt><dd>ひとつ前の期間(日報なら前日、週報なら前週、月報なら前月)と比べた増減・割合です。</dd></div>
-        <div><dt>予測</dt><dd>直近30日の伸び方から計算した「このままいけば」の見込み値です。実際の数値と必ず一致するわけではありません。</dd></div>
-        <div><dt>テーマ</dt><dd>投稿内容をAIが「行事・お知らせ・活動報告・日常・その他」に分類したものです。</dd></div>
+        <div><dt>リーチ</dt><dd>投稿を閲覧した「人数」。同じ人が複数回閲覧しても1人と数えます。</dd></div>
+        <div><dt>ビュー</dt><dd>投稿が表示・再生された「回数」。同じ人が2回閲覧した場合は2回と数えます。</dd></div>
+        <div><dt>いいね率 / 保存率</dt><dd>いいね(保存)の数 ÷ リーチ。閲覧した人のうち反応した人の割合です。</dd></div>
+        <div><dt>フォロー(この期間)</dt><dd>その投稿をきっかけに、この期間内に新しくフォローした人数です。</dd></div>
+        <div><dt>平均比</dt><dd>直近30日の投稿の標準的な成績(中央値)に対する倍率。1.0倍=標準です。</dd></div>
+        <div><dt>初速</dt><dd>投稿後1〜48時間のリーチの伸び。早く伸びる投稿ほど多くの人に届く傾向があります。</dd></div>
+        <div><dt>おすすめの投稿時間帯</dt><dd>曜日別・時間帯別の平均リーチから算出した目安です。</dd></div>
+        <div><dt>前期間比</dt><dd>直前の期間(日報は前日、週報は前週、月報は前月)と比べた増減・割合です。</dd></div>
+        <div><dt>予測</dt><dd>直近30日の推移から算出した見込み値です。実際の数値と一致しない場合があります。</dd></div>
+        <div><dt>テーマ</dt><dd>投稿内容をAIが「行事・お知らせ・活動報告・日常・その他」に分類した結果です。</dd></div>
       </dl>
     </section>
   </article>
@@ -457,7 +457,7 @@ const JS = `
     fetchList(state.kind).then(function (list) {
       state.list = list;
       var sel = el('period-select'); sel.innerHTML = '';
-      if (list.length === 0) { setStatus('この種類のレポートはまだありません。毎朝7時に自動生成されます。'); return; }
+      if (list.length === 0) { setStatus('この種類のレポートはありません。毎朝7時に自動生成されます。'); return; }
       list.forEach(function (it) {
         var o = document.createElement('option');
         o.value = it.period_start;
@@ -544,8 +544,8 @@ const JS = `
     var tiles = [
       { label: 'フォロワー(合計)', value: num(kpi.followers), key: 'followers' },
       { label: '増減(この期間)', value: signed(kpi.delta), cls: kpi.delta > 0 ? 'pos' : kpi.delta < 0 ? 'neg' : '', key: 'delta' },
-      { label: 'リーチ(見た人の数)', value: num(kpi.reach), key: 'reach' },
-      { label: 'ビュー(見られた回数)', value: num(kpi.views), key: 'views' },
+      { label: 'リーチ(閲覧した人数)', value: num(kpi.reach), key: 'reach' },
+      { label: 'ビュー(閲覧された回数)', value: num(kpi.views), key: 'views' },
       { label: '新規フォロー', value: num(kpi.follows_gained), cls: kpi.follows_gained > 0 ? 'pos' : '', key: 'follows_gained' },
       { label: 'フォロー解除', value: num(kpi.follows_lost), cls: kpi.follows_lost > 0 ? 'neg' : '', key: 'follows_lost' }
     ];
@@ -563,17 +563,17 @@ const JS = `
     if (!forecast || !forecast.month_end) { sec.hidden = true; return; }
     sec.hidden = false;
     var me = forecast.month_end;
-    el('forecast-line').innerHTML = 'この調子なら <b>' + fmtDateJa(me.date) + '</b> に約 <b>' + nf.format(me.followers) + '人</b>' +
+    el('forecast-line').innerHTML = '現在の推移では <b>' + fmtDateJa(me.date) + '</b> に約 <b>' + nf.format(me.followers) + '人</b>' +
       (forecast.daily_pace != null ? '(1日あたり約 ' + Number(forecast.daily_pace).toFixed(1) + '人ペース)' : '');
     var goalEl = el('forecast-goal');
     if (forecast.goal == null) { goalEl.hidden = true; return; }
     goalEl.hidden = false;
     if (forecast.goal_achieved) {
-      goalEl.innerHTML = '目標 <b>' + nf.format(forecast.goal) + '人</b>はすでに達成しています🎉';
+      goalEl.innerHTML = '目標 <b>' + nf.format(forecast.goal) + '人</b>は達成済みです';
     } else if (forecast.goal_eta) {
-      goalEl.innerHTML = '目標 <b>' + nf.format(forecast.goal) + '人</b>には <b>' + fmtDateJa(forecast.goal_eta) + '</b> 頃に到達見込みです。';
+      goalEl.innerHTML = '目標 <b>' + nf.format(forecast.goal) + '人</b>には <b>' + fmtDateJa(forecast.goal_eta) + '</b> 頃に到達する見込みです。';
     } else {
-      goalEl.innerHTML = '目標 <b>' + nf.format(forecast.goal) + '人</b>には、このペースでは到達見込みが立ちません。';
+      goalEl.innerHTML = '目標 <b>' + nf.format(forecast.goal) + '人</b>には、現在の推移では到達の見込みがありません。';
     }
   }
 

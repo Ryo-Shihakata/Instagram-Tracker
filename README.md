@@ -108,7 +108,7 @@ CLAUDE.md         Claude Code 向けプロジェクト指示
 
 このリポジトリは Claude Code と「計画 → 実装 → 検証」の順で作りました。
 
-- **計画**: [docs/implementation-plan.md](docs/implementation-plan.md) に設計判断(取得場所、保存先、頻度、ログイン方針など)を決定事項として先に確定。機能追加ごとに計画書も書いている (`dashboard-v3-plan.md`、`dashboard-v4-plan.md`、`insights-reports-plan.md`、`insights-v9-plan.md` など)
+- **計画**: [docs/implementation-plan.md](docs/implementation-plan.md) に設計判断(取得場所、保存先、頻度、ログイン方針など)を決定事項として先に確定。機能追加ごとに計画書も書いている ([dashboard-v3-plan.md](docs/dashboard-v3-plan.md)、[insights-reports-plan.md](docs/insights-reports-plan.md))
 - **CLAUDE.md**: 「実装前に計画書を読む」「決定事項を勝手に再解釈しない」「取得の礼儀ルールを守る」「パース処理には固定フィクスチャのテストを付ける」といった規約を記載
 - **実装**: worker と collector は境界が HTTP API だけなので、独立したパーツとして分担して進められる構成
 - **検証**: collector には JSON の固定フィクスチャによるパーステスト、`/ingest` の統合テスト、トークン更新・取得対象選択などの pytest がある。worker には、本番と同じマイグレーションを当てた SQLite で集計を確かめる単体テストと、ローカルに Worker を立てて認証・キャッシュ・書き込みを確かめる e2e がある

@@ -7,7 +7,7 @@ Instagram 等を未ログイン取得し、Cloudflare Workers(Hono)+D1 に蓄積
 Workers 上のダッシュボードでグラフ表示する。
 
 **実装前に必ず [docs/implementation-plan.md](docs/implementation-plan.md) を読むこと。**
-設計判断(§1 決定事項)は grill-me で合意済み。勝手に再解釈しない。
+設計判断(§1 決定事項)は確定済み。勝手に再解釈しない。
 
 ## 構成
 
